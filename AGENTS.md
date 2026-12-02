@@ -29,6 +29,7 @@
 ## Engineering workflow
 
 - Work on one approved change at a time. Inspect the existing code and tests before editing. Run the relevant checks and review the changes before requesting approval for any commit or push.
+- Save sanitized terminal output and actual test results as you work, organized by milestone for the assignment video. Record the date, Git revision and any uncommitted changes relevant to the run, exact commands, exit codes, and test counts when available. Keep useful failure output and the results of reruns. Label mock runs and record checks that could not run and why.
 - Keep Python clean, modular, and testable. Use English names, comments, and technical documentation. Avoid overengineering and unnecessary dependencies. Verify official documentation before selecting technologies or versions.
 - Prefer offline tests, fictional fixtures, and mocks before real API calls. Obtain explicit approval before any real AI inference, including hosted or local LLM runs and Deepgram transcription. Check the course OpenRouter balance before and after approved experiments, use small inputs and call limits, and follow the PDF's account and budget rules.
 - Use free options for course tools and separate free accounts for external course services such as Respan, Deepgram, and New Relic. Stop and notify the student if a service requires a credit card or the course balance runs low. Never put the course API key into coding assistants or IDE settings.
