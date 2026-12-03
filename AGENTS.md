@@ -37,3 +37,33 @@
 - Record significant architectural decisions in ADRs and explain important decisions and trade-offs. Maintain a professional README as the project evolves. Use Conventional Commits for approved commits.
 - Obtain explicit approval before committing, pushing, deleting files, changing repository permissions, or making significant architectural changes.
 - Report actual test results, failures, limitations, and remaining gaps. Respond to the student in concise Hebrew.
+
+## Continuous documentation and evidence preservation
+
+Documentation, evidence preservation, and interview preparation are part of the definition of done for every milestone and significant implementation task. Update them as the work progresses.
+
+Maintain these project documents in English.
+
+- `docs/adr/` records significant architecture decisions and later changes. Include context, the decision, alternatives, rationale, trade-offs, and consequences.
+- `docs/development-log.md` tracks milestone progress, important implementation changes, technical challenges, root causes, solutions, test results, limitations, and remaining gaps.
+- `docs/evidence/` holds selected, sanitized, Git-safe evidence of relevant commands and actual outputs, test results, recovery experiments, security checks, profiling measurements, and model usage measurements.
+- `docs/demo-checklist.md` maps every official Exercise 2 video requirement to its verification status, evidence location, relevant commit, and reproducible demonstration commands.
+- `docs/interview-notes.md` explains important technical concepts, architecture, and meaningful engineering challenges. Include potential interview questions and references to relevant code, ADRs, and evidence.
+- `README.md` provides a professional, accurate, portfolio-quality project description, architecture overview, and reproducible setup instructions.
+
+For each significant task, complete these steps before marking the work done.
+
+1. Record important engineering decisions and the alternatives considered.
+2. Run the relevant tests and preserve meaningful actual terminal outputs.
+3. Document significant failures, their root causes, and how they were resolved. Mark unresolved failures and checks that could not run.
+4. Preserve evidence required by the official video checklist immediately after successful or informative runs, and update the relevant checklist entries.
+5. Record the commands, safe test input identifiers, expected behavior, actual results, and versions or commit references needed to reproduce the demonstration.
+6. Update milestone progress and remaining gaps.
+7. Add concise interview notes when meaningful technical concepts or trade-offs arise.
+8. Report which documentation and evidence files were updated.
+
+Never fabricate outputs, measurements, traces, or successful verification. Preserve useful, sanitized excerpts from actual runs and omit unrelated terminal history.
+
+Keep secrets, API keys, private URLs, real session transcripts, recordings, identifying personal information, and sensitive provider payloads out of Git and shared evidence. Keep any necessary sensitive local artifacts outside Git and the submission ZIP for only as long as needed.
+
+Keep documentation concise. Link to existing records to avoid duplication, unnecessary ADRs, repetitive logs, and extensive notes on trivial changes. Given the deadline, prioritize mandatory implementation and demonstration requirements.
