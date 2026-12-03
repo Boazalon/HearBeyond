@@ -28,3 +28,5 @@ The mock analyzer takes the normalized transcript and confirmed roles via a smal
 ## M2.6 transcription normalization
 
 Transcription reads verified PCM frames to establish the excerpt duration, then validates provider output with the same transcript schema used by the API. Stable time ordering and ordinal turn IDs retain neutral speaker labels for owner role confirmation. A Deepgram transport adapter maps diarized utterances using an injected HTTP client. The worker uses the deterministic mock in Compose, so this milestone can verify the entire pipeline offline. A conditional write under the job and transcription revision supports delivery replay. Cross-submission caching and live provider verification remain pending.
+
+M3.1 resolves a turn's playback from the stored transcript and source metadata. M4 still validates whether a finding or question cites acceptable client evidence. [Playback decision](002-session-input-storage-and-access.md#m31-playback)

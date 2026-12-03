@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>Synthetic playback smoke test</title>
+<body>
+<script type="application/json" id="fixture-data">__FIXTURE_DATA__</script>
+<script>
+const clips = JSON.parse(document.querySelector("#fixture-data").textContent);
+
+function mediaEvent(media, name) {
+    return new Promise((resolve, reject) => {
+        const stop = () => {
+            clearTimeout(timer);
+            media.removeEventListener(name, onSuccess);
+            media.removeEventListener("error", onError);
+        };
+        function onSuccess() { stop(); resolve(); }
+        function onError() { stop(); reject("media-error"); }
+        const timer = setTimeout(() => { stop(); reject(name + "-timeout"); }, 6000);
+        media.addEventListener(name, onSuccess, {once: true});
+        media.addEventListener("error", onError, {once: true});
+    });
+}
+
+async function checkPlayback(kind, url) {
+    const media = document.createElement(kind);
+    media.muted = true;
+    document.body.append(media);
+    try {
+        const metadata = mediaEvent(media, "loadedmetadata");
+        media.src = url;
+        await metadata;
+        if (media.duration < 1.9 || (kind === "video" && !media.videoWidth)) {
+            return "invalid-metadata";
+        }
+
+        await media.play();
+        if (media.currentTime < 0.9 || media.currentTime >= 1.5) return "turn-fragment-not-applied";
+        if (!await advances(media)) return "playback-stalled";
+
+        media.pause();
+        const seek = mediaEvent(media, "seeked");
+        media.currentTime = 1.5;
+        await seek;
+        if (Math.abs(media.currentTime - 1.5) > 0.1) return "seek-position-mismatch";
+
+        await media.play();
+        return await advances(media) ? "played-and-seeked" : "seek-playback-stalled";
+    } catch (error) {
+        return typeof error === "string" ? error : "browser-play-rejected";
+    } finally {
+        media.removeAttribute("src");
+        media.load();
+        media.remove();
+    }
+}
+
+async function advances(media) {
+    const start = media.currentTime;
+    for (let poll = 0; poll < 20; poll++) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+        if (media.currentTime > start + 0.05) return true;
+    }
+    return false;
+}
+
+Promise.all(Object.entries(clips).map(async ([kind, url]) => [kind, await checkPlayback(kind, url)]))
+    .then((pairs) => fetch("/", {method: "POST", body: JSON.stringify(Object.fromEntries(pairs))}));
+</script>
+</body>

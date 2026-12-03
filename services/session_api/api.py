@@ -1,15 +1,29 @@
+import math
+import re
 from datetime import datetime
-from typing import Annotated
+from decimal import Decimal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ValidationError
 
-from services.messaging import FailureReason, Stage
+from services.messaging import Duration, FailureReason, Seconds, Stage
 from services.session_api.auth import authenticated_owner
-from services.session_api.contracts import SessionSource, SpeakerRoles, Transcript
+from services.session_api.contracts import (
+    InputModel,
+    SessionSource,
+    SpeakerRoles,
+    Transcript,
+    TurnId,
+)
 from services.session_api.job_store import InvalidTransition, Job, Status
-from services.session_api.storage import ArtifactStore, StorageUnavailable
+from services.session_api.storage import (
+    ArtifactMissing,
+    ArtifactStore,
+    InvalidArtifact,
+    StorageUnavailable,
+)
 from services.session_api.submission import Accepted, BatchResult, role_artifact, submit
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
@@ -151,6 +165,81 @@ def _transcript(request: Request, job: Job) -> Transcript:
 def get_transcript(job_id: UUID, request: Request, owner: Owner) -> Transcript:
     job = request.app.state.jobs.get_job(job_id, owner_id=owner)
     return _transcript(request, job)
+
+
+class PlaybackQuery(InputModel):
+    turn_id: TurnId | None = None
+
+
+class Playback(BaseModel):
+    kind: Literal["youtube", "clip"]
+    url: str
+    turn_id: TurnId | None = None
+    start_seconds: Seconds
+    end_seconds: Duration | None = None
+    expires_in_seconds: int | None = None
+
+
+@router.get("/{job_id}/playback", response_model_exclude_none=True)
+def get_playback(
+    job_id: UUID, request: Request, owner: Owner, query: Annotated[PlaybackQuery, Query()]
+) -> Playback:
+    """Resolve a stored turn or issue a link to the whole media clip."""
+    try:
+        job = request.app.state.jobs.get_job(job_id, owner_id=owner)
+    except ValidationError:
+        raise StorageUnavailable("Stored playback metadata is unavailable") from None
+
+    turn = None
+    if query.turn_id is not None:
+        try:
+            transcript = _transcript(request, job)
+        except ArtifactMissing:
+            raise HTTPException(409, "Stored transcript is unavailable") from None
+        turn = next((item for item in transcript.turns if item.id == query.turn_id), None)
+        if turn is None:
+            raise HTTPException(404, "Transcript turn not found")
+    start = turn.start_seconds if turn else 0.0
+    end = turn.end_seconds if turn else None
+
+    source = job.source
+    if source is not None and source.kind == "transcript":
+        if end is not None and end > source.duration_seconds:
+            raise StorageUnavailable("Stored turn timing is outside the excerpt")
+        # The source contract canonicalizes the supported hosts and strips supplied timestamps.
+        start += source.source_start_seconds
+        end = (end if end is not None else source.duration_seconds) + source.source_start_seconds
+        return Playback(
+            kind="youtube",
+            url=f"{source.source_url}&t={math.floor(start)}s",
+            turn_id=query.turn_id,
+            start_seconds=start,
+            end_seconds=end,
+        )
+    key = job.artifacts.clip
+    if key is None:
+        raise HTTPException(409, "Playback source or stored clip is unavailable")
+    prefix = f"jobs/{job.job_id}/"
+    match = re.fullmatch(r"media/[1-9][0-9]*/(?:v2/)?clip\.(mp4|wav)", key.removeprefix(prefix))
+    if not key.startswith(prefix) or not match:
+        raise StorageUnavailable("Stored clip reference is unavailable")
+    storage = _storage(request)
+    content_type = "video/mp4" if match[1] == "mp4" else "audio/wav"
+    try:
+        url = storage.presign_clip(key, content_type)
+    except (ArtifactMissing, InvalidArtifact):
+        raise HTTPException(409, "Stored clip is unavailable") from None
+    if end is not None:
+        # The browser uses the fragment for seeking and sends only the original signed URL.
+        url += f"#t={Decimal(str(start)):f},{Decimal(str(end)):f}"
+    return Playback(
+        kind="clip",
+        url=url,
+        turn_id=query.turn_id,
+        start_seconds=start,
+        end_seconds=end,
+        expires_in_seconds=storage.playback_ttl,
+    )
 
 
 @router.put("/{job_id}/roles")

@@ -28,6 +28,8 @@ cp .env.example .env
 
 Set `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` to temporary local values. Configure `TEST_USER_1_USERNAME`, `TEST_USER_1_PASSWORD`, `TEST_USER_2_USERNAME`, and `TEST_USER_2_PASSWORD` with two distinct usernames and private passwords. Reuse broker credentials with the same RabbitMQ volume and keep each test-user slot assigned to the same owner. The default local ports are `8000` and `8333`.
 
+The API signs playback links for `127.0.0.1` and the published `S3_PORT`. `PLAYBACK_URL_TTL_SECONDS` defaults to 120 seconds and accepts values from 1 to 300.
+
 ```sh
 docker compose config --quiet
 docker compose up --build -d
@@ -48,6 +50,7 @@ Open `/docs` for OpenAPI. The `/jobs` routes use HTTP Basic and return only the 
 | `GET /jobs` | Lists the owner's jobs. Supports `limit` and `offset`. |
 | `GET /jobs/{job_id}` | Shows stage, status, timestamps, source offset, artifact availability, and any safe failure code. |
 | `GET /jobs/{job_id}/transcript` | Reads the private transcript as soon as the job records it. |
+| `GET /jobs/{job_id}/playback` | Resolves a stored turn using `?turn_id=...`, or returns the whole clip or the YouTube excerpt start without a turn ID. |
 | `PUT /jobs/{job_id}/roles` | Confirms client and therapist labels and queues analysis. Repeating the same mapping returns the current state. |
 | `GET /jobs/{job_id}/result` | Reads the private result when available. |
 
@@ -55,7 +58,9 @@ An intake response returns one outcome per item, with `202` if any item was acce
 
 For media, attach the whole source with `full_media` or attach only the excerpt with `precut_media`. The worker selects the interval only for full sources. FFprobe verifies that the requested interval is covered by the selected audio and video tracks and checks the rendered outputs before storage. A boundary failure is reported as `invalid_media_boundaries`. The worker produces H.264/AAC MP4 for video or WAV for audio-only inputs, plus mono 16 kHz, 16-bit PCM WAV for transcription. The mock transcript is available at `role_confirmation/waiting`. Its speaker labels are `speaker-0` and `speaker-1` and its fictional text is deterministic. The Deepgram adapter is exercised through mocked HTTP. The Compose worker uses the offline mock.
 
-For a transcript, include known roles to queue analysis immediately, or omit them and use `PUT /jobs/{job_id}/roles` later. When the job is finished, the result identifies itself as `analysis_type: mock` and `analyzer_version: mock-v1`. Its topic, feeling, turn-ID, and question fields exercise the workflow with deterministic keyword rules. Real AI analysis, full citation validation, playback, and reuse across submissions are later milestones.
+For a transcript, include known roles to queue analysis immediately, or omit them and use `PUT /jobs/{job_id}/roles` later. When the job is finished, the result identifies itself as `analysis_type: mock` and `analyzer_version: mock-v1`. Its topic, feeling, turn-ID, and question fields exercise the workflow with deterministic keyword rules. Real AI analysis, full citation validation, and reuse across submissions are later milestones.
+
+Playback resolves timestamps from the stored transcript. YouTube offsets are added to the turn times, and the link starts on a whole second. Private S3 clips use excerpt-relative media fragments and support seek requests with HTTP byte ranges. The API authorizes the owner before signing, and an issued URL is a bearer credential until expiry. Keep it out of recording and logs. [Playback walkthrough](docs/requestly.md#resolve-playback)
 
 ## Development checks
 

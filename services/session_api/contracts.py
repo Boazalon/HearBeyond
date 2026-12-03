@@ -15,6 +15,7 @@ from pydantic import (
 from services.messaging import Duration, Seconds
 
 Speaker = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+TurnId = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,80}$")]
 InputKind = Literal["full_media", "precut_media", "transcript"]
 
 
@@ -67,7 +68,7 @@ class SpeakerRoles(InputModel):
 
 
 class Turn(InputModel):
-    id: Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,80}$")]
+    id: TurnId
     speaker: Speaker
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10_000)]
     start_seconds: Seconds

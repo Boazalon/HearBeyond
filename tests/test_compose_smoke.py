@@ -1,14 +1,23 @@
 import json
+import logging
 import os
 import subprocess
+import time
 from base64 import b64encode
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
+from queue import Empty, Queue
+from tempfile import TemporaryDirectory
 from textwrap import dedent
+from threading import Thread
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 from zipfile import ZipFile
 
+import httpx
 import pytest
 
 pytestmark = [
@@ -280,3 +289,147 @@ def test_live_media_paths_with_actual_ffmpeg_and_mock_workers() -> None:
     assert output[-1] == (
         "Malformed commands did not block the workers; second owner 404 and unsigned S3 clip 403"
     )
+
+
+def _playback_fixtures():
+    probe = Path(__file__).with_name("fixtures") / "m31_playback_jobs.py"
+    # The API probe checks owner authorization. The signed links stay in captured memory.
+    process = subprocess.run(
+        ["docker", "compose", "exec", "-T", "session-api", "python", "-"],
+        input=probe.read_text(),
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if process.returncode:
+        pytest.fail("The isolated API playback probe failed", pytrace=False)
+    return json.loads(process.stdout)
+
+
+def _fetch_playback(client, url, *, headers=None):
+    try:
+        return client.get(url, headers=headers)
+    except (httpx.RequestError, httpx.InvalidURL):
+        pytest.fail("SeaweedFS playback request could not be sent", pytrace=False)
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_M31_RUNTIME") != "1", reason="Requires isolated playback fixtures"
+)
+def test_signed_playback_against_live_seaweedfs(monkeypatch):
+    monkeypatch.setattr(logging.getLogger("httpx"), "disabled", True)
+    clips = _playback_fixtures()
+    bucket_host = compose("port", "seaweedfs", "8333")
+    with httpx.Client(timeout=8, trust_env=False) as storage:
+        for name, clip in clips.items():
+            link = clip["whole"]["url"]
+            location = urlsplit(link)
+            if location.scheme != "http" or location.netloc != bucket_host:
+                pytest.fail("Playback signature used the wrong browser host or port")
+            if _fetch_playback(storage, location._replace(query="").geturl()).status_code != 403:
+                pytest.fail("SeaweedFS did not deny an unsigned clip request")
+            entire = _fetch_playback(storage, link)
+            part = _fetch_playback(storage, link, headers={"Range": "bytes=128-191"})
+            assert entire.status_code == 200 and part.status_code == 206
+            assert entire.headers["content-type"] == (
+                "audio/wav" if name == "audio" else "video/mp4"
+            )
+            assert part.headers["content-range"] == f"bytes 128-191/{len(entire.content)}"
+            assert part.content == entire.content[128:192]
+            assert entire.headers["cache-control"] == part.headers["cache-control"] == "no-store"
+            assert entire.headers["content-disposition"] == "inline"
+            payload = clip["turn"]
+            assert (payload["start_seconds"], payload["end_seconds"]) == (1, 2)
+            fragment = urlsplit(payload["url"]).fragment
+            assert fragment == "t=1.0,2.0"
+            turn_part = _fetch_playback(storage, payload["url"], headers={"Range": "bytes=256-287"})
+            assert turn_part.status_code == 206
+            print(f"{name}: owner 200, second user 404, unsigned 403, signed 200/206, turn 1s–2s")
+
+        expiring = clips["video"]["whole"]["url"]
+        lifetime = clips["video"]["whole"]["expires_in_seconds"]
+        assert 5 <= lifetime <= 30, "Use a short test lifetime of 5 to 30 seconds"
+        early = _fetch_playback(storage, expiring, headers={"Range": "bytes=0-15"})
+        assert early.status_code == 206
+        params = parse_qs(urlsplit(expiring).query)
+        assert int(params["X-Amz-Expires"][0]) == lifetime
+        signed_at = datetime.strptime(params["X-Amz-Date"][0], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        delay = signed_at.timestamp() + lifetime + 2 - time.time()
+        assert delay <= 32, "Check the host and API clocks"
+        time.sleep(max(0, delay))
+        late = _fetch_playback(
+            storage, expiring, headers={"Range": "bytes=16-31", "Cache-Control": "no-cache"}
+        )
+        assert late.status_code == 403
+        print("Fresh range request after signature expiration: 403")
+
+
+def _run_playback_browser(clips, browser):
+    browser_page = Path(__file__).with_name("fixtures") / "m31-browser.html"
+    page = browser_page.read_text().replace("__FIXTURE_DATA__", json.dumps(clips)).encode()
+    result = Queue()
+
+    class FixtureHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            if self.path != "/":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(page)
+
+        def do_POST(self):
+            if self.path != "/":
+                self.send_error(404)
+                return
+            result.put(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(204)
+            self.end_headers()
+
+    with (
+        ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler) as server,
+        TemporaryDirectory(prefix="therapy-m31-browser-") as profile,
+    ):
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with subprocess.Popen(
+                [
+                    browser,
+                    "--headless",
+                    f"--user-data-dir={profile}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-background-networking",
+                    "--autoplay-policy=no-user-gesture-required",
+                    f"http://127.0.0.1:{server.server_port}/",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ) as process:
+                try:
+                    return result.get(timeout=18)
+                except Empty:
+                    pytest.fail("The host browser reported no synthetic playback result")
+                finally:
+                    process.terminate()
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_M31_RUNTIME") != "1" or not os.environ.get("PLAYBACK_BROWSER"),
+    reason="Requires live playback fixtures and a configured host browser",
+)
+def test_host_browser_plays_and_seeks_synthetic_audio_and_video():
+    fixtures = _playback_fixtures()
+    clips = {name: fixtures[name]["turn"]["url"] for name in ("audio", "video")}
+    result = _run_playback_browser(clips, os.environ["PLAYBACK_BROWSER"])
+    assert result == {"audio": "played-and-seeked", "video": "played-and-seeked"}
+    print("Host Chrome audio and video: loaded, played, seeked, and resumed")

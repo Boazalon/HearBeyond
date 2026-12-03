@@ -103,3 +103,30 @@ RUN_COMPOSE_SMOKE=1 RUN_M26_RUNTIME=1 uv run --locked pytest -q -s
 ```
 
 The M2.4 and M2.5 live probes require their respective isolated namespaces and run separately. See the [M2.6 verification commands and output](evidence/m2.6/checks.md).
+
+## Resolve playback
+
+As user 1, request `GET /jobs/<job-id>/playback?turn_id=t2` for the fictional transcript above. The response identifies `kind: youtube`, with source times 18.6 and 19.5 and a canonical link starting at second 18. The example ID is fictional. The request takes a turn ID and the API reads its timing from the stored record.
+
+For a synthetic media job from either path, request `GET /jobs/<job-id>/playback` for the full clip, or add `?turn_id=turn-0002` for the excerpt-relative interval from 1 to 2 seconds. The signed GET URL for a turn has a `#t=1.0,2.0` fragment. A whole clip can be played as soon as media processing records it. A turn requires a ready transcript.
+
+- Open the clip in a local browser while screen capture is off. Start playback and move the seek control. Return to Requestly as user 2 and request the same playback route. The response is `404`.
+- If you test expiration manually, issue a fresh link, note the advertised lifetime, then use a fresh request without browser cache after that time. An expired signature returns `403`. Ask the owner route for a new link.
+- Treat the URL as a temporary bearer credential. Keep it out of saved Requestly responses, screenshots, logs, and the recording. A request that starts within the lifetime can keep transferring and a listener can retain bytes already received.
+
+### Run the isolated playback checks
+
+Use the existing isolated `m26-verification` queue and database settings. If the synthetic jobs are unavailable, first run the [M2.6 media probe](#run-the-isolated-media-probe) once in that test stack. Run the playback tests with a temporary short expiry.
+
+```sh
+export PLAYBACK_URL_TTL_SECONDS=15
+export PLAYBACK_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+docker compose config --quiet
+docker compose build session-api
+docker compose up -d --no-build --no-deps --wait session-api
+RUN_COMPOSE_SMOKE=1 RUN_M31_RUNTIME=1 uv run --locked pytest -q -s tests/test_compose_smoke.py -k 'signed_playback or host_browser'
+unset PLAYBACK_URL_TTL_SECONDS
+docker compose up -d --no-build --no-deps --wait session-api
+```
+
+Set `PLAYBACK_BROWSER` to your installed Chrome executable. The host HTTP test checks the signed GET, two byte ranges, an unsigned denial and a new request after expiry. The optional browser test uses a temporary profile and a local page that keeps the links in memory. [M3.1 verification](evidence/m3.1/checks.md)

@@ -24,7 +24,7 @@ async def lifespan(app: FastAPI):
     app.state.users = configured_users()
     app.state.jobs = await run_in_threadpool(JobStore, database)
     app.state.storage = (
-        await run_in_threadpool(ArtifactStore.configured)
+        await run_in_threadpool(ArtifactStore.configured, playback=True)
         if "S3_ENDPOINT_URL" in os.environ
         else None
     )

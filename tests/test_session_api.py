@@ -4,14 +4,18 @@ import json
 import wave
 from datetime import UTC, datetime
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
+import boto3
 import pytest
+from botocore.config import Config
 from botocore.exceptions import ClientError
 from httpx import ASGITransport, AsyncClient
 
 from services.messaging import WorkerEvent
 from services.session_api.auth import configured_users
+from services.session_api.contracts import SessionSource
 from services.session_api.job_store import JobStore
 from services.session_api.main import app
 from services.session_api.runtime import Orchestrator
@@ -78,6 +82,7 @@ class MemoryS3:
     def __init__(self):
         self.objects = {}
         self.fail = False
+        self.content_types = {}
 
     def put_object(self, *, Bucket, Key, Body, ContentType, ContentLength):
         if self.fail:
@@ -87,10 +92,18 @@ class MemoryS3:
         raw = Body if isinstance(Body, bytes) else Body.read()
         assert ContentLength == len(raw)
         self.objects[Key] = raw
+        self.content_types[Key] = ContentType
 
     def get_object(self, *, Bucket, Key):
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
         raw = self.objects[Key]
         return {"ContentLength": len(raw), "Body": io.BytesIO(raw)}
+
+    def head_object(self, *, Bucket, Key):
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+        return {"ContentType": self.content_types.get(Key), "ContentLength": len(self.objects[Key])}
 
 
 @pytest.fixture
@@ -102,7 +115,20 @@ def api(tmp_path, monkeypatch):
     store = JobStore(tmp_path / "api.sqlite3")
     monkeypatch.setattr(app.state, "users", configured_users(), raising=False)
     monkeypatch.setattr(app.state, "jobs", store, raising=False)
-    monkeypatch.setattr(app.state, "storage", ArtifactStore(fake, "test-bucket"), raising=False)
+    signer = boto3.client(
+        "s3",
+        endpoint_url="http://127.0.0.1:18333",
+        region_name="us-east-1",
+        aws_access_key_id="fixture-access",
+        aws_secret_access_key="fixture-secret",
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+    )
+    monkeypatch.setattr(
+        app.state,
+        "storage",
+        ArtifactStore(fake, "test-bucket", playback_client=signer),
+        raising=False,
+    )
 
     def request(method, path, *, auth=OWNER, **kwargs):
         async def send():
@@ -311,3 +337,148 @@ def test_events_make_artifacts_available_and_roles_are_idempotent(api):
     assert channel.basic_ack.call_count == 3
     assert request("GET", path + "/result").json() == {"findings": []}
     assert request("GET", path + "/result", auth=OTHER).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "source_url",
+    [
+        "https://youtu.be/Fiction1234?t=999",
+        "https://m.youtube.com/watch?v=Fiction1234&t=999#old",
+    ],
+)
+def test_youtube_playback_uses_stored_turn_and_nonzero_source_offset(api, source_url):
+    request, _, _ = api
+    accepted = request(
+        "POST", "/jobs", json=transcript_session(source_url=source_url, source_start_seconds=20.75)
+    ).json()["items"][0]
+    path = f"/jobs/{accepted['job_id']}/playback"
+    response = request("GET", path, params={"turn_id": "t2"})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "kind": "youtube",
+        "url": "https://www.youtube.com/watch?v=Fiction1234&t=21s",
+        "turn_id": "t2",
+        "start_seconds": 21.35,
+        "end_seconds": 22.25,
+    }
+    assert request("GET", path, auth=None, params={"turn_id": "t2"}).status_code == 401
+    assert request("GET", path, auth=OTHER, params={"turn_id": "t2"}).status_code == 404
+    assert request("GET", path, params={"turn_id": "absent"}).status_code == 404
+    assert request("GET", path, params={"turn_id": "invalid/id"}).status_code == 422
+    assert request("GET", path, params={"turn_id": "t2", "start_seconds": 999}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "source_url",
+    [
+        "https://youtube.com.example.test/watch?v=Fiction1234",
+        "https://www.youtube.com@example.test/watch?v=Fiction1234",
+        "https://youtu.be/Fiction1234/extra",
+        "ftp://youtube.com/watch?v=Fiction1234",
+    ],
+)
+def test_playback_rejects_unsupported_youtube_source_during_intake(api, source_url):
+    request, _, _ = api
+    result = request("POST", "/jobs", json=transcript_session(source_url=source_url))
+    assert result.status_code == 422 and result.json()["items"][0]["code"] == "invalid_session"
+
+
+def store_media_for_playback(store, fake, *, suffix, content_type, source=True):
+    job_id = uuid4()
+    prefix = f"jobs/{job_id}"
+    source_metadata = SessionSource(kind="precut_media", **SOURCE) if source else None
+    store.create_media_job(
+        "user-1",
+        "Synthetic playback",
+        f"{prefix}/source.wav",
+        source=source_metadata,
+        job_id=job_id,
+    )
+    clip = f"{prefix}/{suffix}"
+    transcript = f"{prefix}/processed-transcript.json"
+    for stage, revision, refs in (
+        ("media", 1, {"clip": clip, "audio": f"{prefix}/audio.wav"}),
+        ("transcription", 2, {"transcript": transcript}),
+    ):
+        store.apply_worker_event(
+            WorkerEvent(
+                schema_version=1,
+                message_id=uuid4(),
+                job_id=job_id,
+                stage=stage,
+                stage_revision=revision,
+                kind="completed",
+                occurred_at=datetime.now(UTC),
+                artifacts=refs,
+            )
+        )
+    fake.objects[clip] = b"synthetic fixture"
+    fake.content_types[clip] = content_type
+    fake.objects[transcript] = json.dumps(TRANSCRIPT).encode()
+    return job_id, clip, transcript
+
+
+@pytest.mark.parametrize(
+    ("suffix", "mime", "source"),
+    [("media/1/clip.wav", "audio/wav", False), ("media/1/v2/clip.mp4", "video/mp4", True)],
+)
+def test_clip_playback_signs_legacy_and_v2_keys_and_uses_excerpt_time(api, suffix, mime, source):
+    request, store, fake = api
+    job_id, key, transcript = store_media_for_playback(
+        store, fake, suffix=suffix, content_type=mime, source=source
+    )
+    path = f"/jobs/{job_id}/playback"
+    signer = Mock(wraps=app.state.storage.playback_client)
+    app.state.storage.playback_client = signer
+    assert request("GET", path, auth=OTHER).status_code == 404
+    signer.generate_presigned_url.assert_not_called()
+    reply = request("GET", path, params={"turn_id": "t2"})
+    assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+    payload = reply.json()
+    assert payload["kind"] == "clip"
+    assert (payload["start_seconds"], payload["end_seconds"], payload["expires_in_seconds"]) == (
+        0.6,
+        1.5,
+        120,
+    )
+    target = urlsplit(payload["url"])
+    assert (target.netloc, target.path, target.fragment) == (
+        "127.0.0.1:18333",
+        f"/test-bucket/{key}",
+        "t=0.6,1.5",
+    )
+    query = parse_qs(target.query)
+    assert query["X-Amz-SignedHeaders"] == ["host"]
+    assert query["X-Amz-Expires"] == ["120"]
+    assert query["response-cache-control"] == ["no-store"]
+    assert query["response-content-disposition"] == ["inline"]
+    fake.objects.pop(transcript)
+    assert request("GET", path, params={"turn_id": "t2"}).status_code == 409
+    entire = request("GET", path).json()
+    assert entire["start_seconds"] == 0 and "end_seconds" not in entire
+    assert not urlsplit(entire["url"]).fragment
+
+
+def test_playback_handles_missing_and_untrusted_artifacts_without_signing(api):
+    request, store, fake = api
+    signer = Mock(wraps=app.state.storage.playback_client)
+    app.state.storage.playback_client = signer
+    job_id, key, _ = store_media_for_playback(
+        store, fake, suffix="media/1/v2/clip.wav", content_type="audio/wav"
+    )
+    fake.objects.pop(key)
+    assert request("GET", f"/jobs/{job_id}/playback").status_code == 409
+    wrong_type, _, _ = store_media_for_playback(
+        store, fake, suffix="media/1/v2/clip.mp4", content_type="application/json"
+    )
+    assert request("GET", f"/jobs/{wrong_type}/playback").status_code == 409
+    other_object, _, _ = store_media_for_playback(
+        store, fake, suffix="source.wav", content_type="audio/wav"
+    )
+    assert request("GET", f"/jobs/{other_object}/playback").status_code == 503
+    unknown_source = store.create_transcript_job(
+        "user-1", "Legacy without playback metadata", "unavailable.json"
+    )
+    assert request("GET", f"/jobs/{unknown_source.job_id}/playback").status_code == 409
+    signer.generate_presigned_url.assert_not_called()
