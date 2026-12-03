@@ -14,6 +14,14 @@ class StorageUnavailable(RuntimeError):
     pass
 
 
+class ArtifactMissing(StorageUnavailable):
+    pass
+
+
+class InvalidArtifact(StorageUnavailable):
+    pass
+
+
 class ArtifactStore:
     def __init__(self, client, bucket: str):
         self.client = client
@@ -52,6 +60,24 @@ class ArtifactStore:
     def put_json(self, key: str, body: bytes) -> None:
         self.put(key, body, "application/json", len(body))
 
+    def put_json_if_absent(self, key: str, body: bytes) -> bool:
+        try:
+            self.client.put_object(
+                Bucket=self.bucket,
+                Key=key,
+                Body=body,
+                ContentType="application/json",
+                ContentLength=len(body),
+                IfNoneMatch="*",
+            )
+        except ClientError as exc:
+            if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412:
+                return False
+            raise StorageUnavailable("Artifact storage is unavailable") from None
+        except (BotoCoreError, OSError):
+            raise StorageUnavailable("Artifact storage is unavailable") from None
+        return True
+
     def get_json(self, key: str) -> dict:
         try:
             response = self.client.get_object(Bucket=self.bucket, Key=key)
@@ -66,5 +92,11 @@ class ArtifactStore:
                     raise ValueError("Stored artifact must be an object")
                 json.dumps(value, allow_nan=False)
                 return value
-        except (BotoCoreError, ClientError, OSError, ValueError, RecursionError):
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"NoSuchKey", "NotFound", "404"}:
+                raise ArtifactMissing("Artifact does not exist") from None
+            raise StorageUnavailable("Artifact storage is unavailable") from None
+        except (ValueError, RecursionError):
+            raise InvalidArtifact("Stored artifact is not valid JSON data") from None
+        except (BotoCoreError, OSError):
             raise StorageUnavailable("Artifact storage is unavailable") from None

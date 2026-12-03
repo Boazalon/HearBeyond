@@ -13,7 +13,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 COPY --from=dependencies /app/.venv /app/.venv
-COPY services/worker_placeholder.py services/check_dependencies.py services/
-COPY services/analysis_worker/main.py services/analysis_worker/main.py
+COPY services/broker.py services/messaging.py services/check_dependencies.py services/
+COPY services/session_api/contracts.py services/session_api/storage.py services/session_api/
+COPY services/analysis_worker/*.py services/analysis_worker/
 USER 10001:10001
 CMD ["python", "-m", "services.analysis_worker.main"]

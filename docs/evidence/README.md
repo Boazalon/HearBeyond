@@ -5,5 +5,6 @@ Keep milestone evidence in a separate folder under this directory. Include the d
 - [M2.2 — Project scaffolding and Docker infrastructure](m2.2/) records tooling, container startup, connectivity, test results, and resource observations.
 - [M2.3 — Job persistence, outbox, and messaging](m2.3/checks.md) records SQLite recovery, message validation, and isolated RabbitMQ verification.
 - [M2.4 — Session API and runtime orchestration](m2.4/checks.md) records the API image build, partial intake, private access, and the live probe with fictional worker events.
+- [M2.5 — Transcript processing and mock analysis](m2.5/checks.md) records both transcript paths through the running worker, durable storage, and replay.
 
 Use fictional fixture IDs or public source references. Keep secrets, private media links, sensitive provider payloads, recordings, and real transcripts out of shared evidence. See the [demo checklist](../demo-checklist.md) for the official video items supported by each run.

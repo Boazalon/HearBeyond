@@ -20,3 +20,7 @@ A single cache key would rerun transcription on prompt or role changes. A shared
 ## Consequences and trade-offs
 
 Separate owner-scoped identities make cache invalidation explicit and may store equivalent artifacts for different owners. Deterministic validation verifies citation provenance. The therapist still evaluates the interpretation. Canonical hashing, model and prompt selection, topic normalization, and the original review feature remain implementation decisions.
+
+## M2.5 mock worker
+
+The mock analyzer takes the normalized transcript and confirmed roles via a small provider interface. It groups keyword matches from client turns, preserves their order within a topic, and marks every result `mock-v1`. Its private result key includes the job ID and stage revision. Conditional object creation prevents competing deliveries from overwriting that result, and a replay can publish completion using the stored result. This identity is per job revision. Reuse between submissions and validation of evidence from a real model remain separate milestones.

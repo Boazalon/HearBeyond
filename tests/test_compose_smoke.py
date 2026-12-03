@@ -122,6 +122,7 @@ def test_rabbitmq_durable_topology_and_confirmed_outbox_publish() -> None:
         for package in ("services", "services/session_api"):
             archive.writestr(f"{package}/__init__.py", "")
         for module in (
+            "broker.py",
             "messaging.py",
             "session_api/contracts.py",
             "session_api/job_store.py",
@@ -217,4 +218,19 @@ def test_live_api_intake_through_fictional_worker_events() -> None:
         "Persistent media command published; private S3 input and source offset verified",
         "Malformed events isolated; valid offset normalized to UTC and outbox still published",
         "Fictional events: transcript released, repeat role confirmation safe, analysis published and result read",
+    ]
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_M25_RUNTIME") != "1", reason="Requires isolated M2.5 settings"
+)
+def test_live_transcript_paths_with_actual_mock_worker() -> None:
+    probe = Path(__file__).with_name("fixtures") / "m25_probe.py"
+    assert compose(
+        "exec", "-T", "session-api", "python", "-", input_text=probe.read_text()
+    ).splitlines() == [
+        "Known roles: POST 202 -> analysis/finished (revision 1) -> GET result 200, mock-v1",
+        "Unknown roles: role_confirmation/waiting, result 409 -> identical PUT 200 twice -> analysis/finished, one command",
+        "Malformed command followed by worker completion; original result unchanged after replay",
+        "Second owner: job, transcript, and result all returned 404",
     ]

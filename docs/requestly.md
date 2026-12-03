@@ -1,4 +1,4 @@
-# M2.4 Requestly walkthrough
+# Requestly walkthrough
 
 Use the local base URL `http://127.0.0.1:8000`. Configure HTTP Basic in Requestly using the values from your local test-user environment file. The placeholders `TEST_USER_1_USERNAME` and `TEST_USER_1_PASSWORD` below refer to local values. Use a separate Requestly environment for user 2. Keep credentials out of exported collections and recordings.
 
@@ -26,9 +26,11 @@ The accepted response has HTTP `202` and an item such as `{"index":0,"status":"a
 
 1. `GET /jobs` lists the owner's jobs. `GET /jobs/<job-id>` shows `role_confirmation` and `waiting`.
 2. `GET /jobs/<job-id>/transcript` returns the two stored turns. Turn `t2` begins 0.6 seconds into the excerpt. The matching original moment is 18.6 seconds from the start of the YouTube source.
-3. `PUT /jobs/<job-id>/roles` with `{"therapist":"speaker-1","client":"speaker-2"}` returns `analysis` and `waiting`. Repeat the request to verify that the same stage revision is returned. If the `roles` object is supplied with the original transcript, the job begins at analysis.
+3. `PUT /jobs/<job-id>/roles` with `{"therapist":"speaker-1","client":"speaker-2"}` queues analysis. Repeat the request to verify that the same stage revision is returned, even if the worker has already finished.
 4. Switch to user 2. Requests for the same job, transcript, role update, or result return `404`. The second user's list contains only their own jobs.
-5. `GET /jobs/<job-id>/result` returns `409` until a result is recorded. The fictional-event probe below demonstrates a completed result. The worker placeholders do not produce one themselves.
+5. Poll `GET /jobs/<job-id>` until `status` is `finished`. `GET /jobs/<job-id>/result` returns `409` before completion and `200` with a result afterward. For this example, look for `analysis_type: mock`, a `daily routine` topic, an `unclear` feeling, and `t2` as the supporting turn ID. The result and suggested question are produced by the running deterministic worker.
+
+For the known-roles path, add `"roles": {"therapist":"speaker-1","client":"speaker-2"}` to the original `POST /jobs` payload. The job begins at `analysis`, revision 1, and proceeds to `finished` without a separate role request. Use fictional inputs for both paths. These results exercise the infrastructure before real AI and evidence validation are added.
 
 ## Submit a mixed batch with a local file
 
@@ -47,14 +49,14 @@ The batch returns `202` with one accepted job ID and a `missing_attachment` reje
 
 ## Run the isolated live probe
 
-Use only a test stack or isolated settings. Keep broker and S3 credentials for the current test volumes in a private environment file. Add `RABBITMQ_NAMESPACE=m24-verification` and `JOB_DB_PATH=/data/m24-verification.sqlite3` to that file. Use distinct local test-user credentials and export `COMPOSE_ENV_FILES` pointing to the file. The API reserves a new object prefix for every fixture. Runs leave fictional artifact and job records in the verification database and bucket.
+Use only a test stack or isolated settings. Keep broker and S3 credentials for the current test volumes in a private environment file. Add `RABBITMQ_NAMESPACE=m25-verification` and `JOB_DB_PATH=/data/m25-verification.sqlite3` to that file. Use distinct local test-user credentials and export `COMPOSE_ENV_FILES` pointing to the file. The API reserves a new object prefix for every fixture. Runs leave fictional artifact and job records in the verification database and bucket.
 
 ```sh
 docker compose config --quiet
-docker compose build session-api
-docker compose up -d --no-build --no-deps --wait session-api
-docker compose exec -T session-api python - < tests/fixtures/m24_probe.py
-RUN_COMPOSE_SMOKE=1 RUN_M24_RUNTIME=1 uv run --locked pytest -q
+docker compose build session-api analysis-worker
+docker compose up -d --no-build --no-deps --wait session-api analysis-worker
+docker compose exec -T session-api python - < tests/fixtures/m25_probe.py
+RUN_COMPOSE_SMOKE=1 RUN_M25_RUNTIME=1 uv run --locked pytest -q
 ```
 
-The probe checks real HTTP, SeaweedFS, SQLite, and RabbitMQ. It publishes fictional worker events, reads only its own command deliveries, and prints sanitized outcomes. [Recorded M2.4 evidence](evidence/m2.4/checks.md)
+These commands assume RabbitMQ and SeaweedFS are already running. The live probe sends a malformed command and replays an actual outbox command on the isolated queue. The analysis worker publishes every completion event. [Recorded M2.5 evidence](evidence/m2.5/checks.md)
