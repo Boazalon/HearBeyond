@@ -27,3 +27,9 @@ Delivery is at least once. Duplicates can occur after a broker confirm or before
 - Each state change uses `BEGIN IMMEDIATE` to serialize writers before reading the current revision. The same transaction writes the job change, any outgoing command, and any newly applied event ID. Stage revisions increase on stage changes. Worker `started` events are advisory, so a valid completion or failure can advance directly from `waiting`.
 - The publisher uses the broker's default exchange, a durable queue name as routing key, persistent messages, and mandatory publishing in confirm mode. It operates in a short, single-thread-owned connection context. Each batch stops on the first error and leaves the failed command pending. Background scheduling and retry policy remain future runtime work.
 - The outbox persists a UUID, the versioned command body, and an optional W3C `traceparent` header so replay can use the same identity and context. Consumer-side deduplication by stage revision and stable artifacts is still required when workers are implemented.
+
+## M2.4 runtime
+
+One background thread owns the Pika connection and a channel each for publisher confirms and event consumption. It services broker I/O between bounded outbox batches and reconnects with a capped delay. The API continues intake through SQLite and S3 during a temporary broker outage. Invalid events are rejected without requeue. If SQLite fails while handling an event, the connection closes without its acknowledgment and the broker can redeliver it. The original trace header and stage queue time survive role confirmation. See the [M2.4 evidence](../evidence/m2.4/checks.md).
+
+The incoming event schema normalizes timezone-aware timestamps to UTC and rejects offsets that cross the supported date range. Only message validation and known permanent transition errors cause permanent rejection. Unexpected processing errors propagate without acknowledging the delivery.

@@ -1,0 +1,60 @@
+# M2.4 Requestly walkthrough
+
+Use the local base URL `http://127.0.0.1:8000`. Configure HTTP Basic in Requestly using the values from your local test-user environment file. The placeholders `TEST_USER_1_USERNAME` and `TEST_USER_1_PASSWORD` below refer to local values. Use a separate Requestly environment for user 2. Keep credentials out of exported collections and recordings.
+
+## Submit a fictional transcript
+
+Send `POST /jobs` with a JSON body and user 1 authentication. The URL contains a fictional video ID. The API stores the reference without fetching it.
+
+```json
+{
+  "kind": "transcript",
+  "title": "Fictional weekday exchange",
+  "source_url": "https://www.youtube.com/watch?v=Fiction1234",
+  "source_start_seconds": 18,
+  "duration_seconds": 2,
+  "transcript": {
+    "turns": [
+      {"id": "t1", "speaker": "speaker-1", "text": "How was your week?", "start_seconds": 0, "end_seconds": 0.5},
+      {"id": "t2", "speaker": "speaker-2", "text": "I took a walk.", "start_seconds": 0.6, "end_seconds": 1.5}
+    ]
+  }
+}
+```
+
+The accepted response has HTTP `202` and an item such as `{"index":0,"status":"accepted","job_id":"<job-id>"}`. Use the actual returned ID for these requests.
+
+1. `GET /jobs` lists the owner's jobs. `GET /jobs/<job-id>` shows `role_confirmation` and `waiting`.
+2. `GET /jobs/<job-id>/transcript` returns the two stored turns. Turn `t2` begins 0.6 seconds into the excerpt. The matching original moment is 18.6 seconds from the start of the YouTube source.
+3. `PUT /jobs/<job-id>/roles` with `{"therapist":"speaker-1","client":"speaker-2"}` returns `analysis` and `waiting`. Repeat the request to verify that the same stage revision is returned. If the `roles` object is supplied with the original transcript, the job begins at analysis.
+4. Switch to user 2. Requests for the same job, transcript, role update, or result return `404`. The second user's list contains only their own jobs.
+5. `GET /jobs/<job-id>/result` returns `409` until a result is recorded. The fictional-event probe below demonstrates a completed result. The worker placeholders do not produce one themselves.
+
+## Submit a mixed batch with a local file
+
+Send `POST /jobs` using a multipart body. Add a text field named `manifest` with the following JSON, and add one file field named `clip` with a local WAV fixture. Use `full_media` when the file is the whole source, or `precut_media` when the file is already the excerpt. In this example the second item is intentionally missing its file.
+
+```json
+{
+  "sessions": [
+    {"kind":"precut_media","title":"Fictional local clip","source_url":"https://youtu.be/Fiction1234","source_start_seconds":18,"duration_seconds":2,"attachment":"clip"},
+    {"kind":"full_media","title":"Missing full source","source_url":"https://youtu.be/Fiction1234","source_start_seconds":18,"duration_seconds":2,"attachment":"full"}
+  ]
+}
+```
+
+The batch returns `202` with one accepted job ID and a `missing_attachment` rejection at index 1. Attach `full` to submit the second item as a whole source. For a batch that contains transcripts, use the same object as in the JSON example. The manifest also accepts a single object. A request with only invalid items returns `422`; failed durable intake can return an item error `intake_unavailable` and HTTP `503` if no item was accepted. The API checks the file header and declared boundaries. Codec and actual duration checks belong to the media worker. The limits are 20 items, 1 MiB for JSON or the manifest, 50 MiB per file, and 64 MiB per multipart request.
+
+## Run the isolated live probe
+
+Use only a test stack or isolated settings. Keep broker and S3 credentials for the current test volumes in a private environment file. Add `RABBITMQ_NAMESPACE=m24-verification` and `JOB_DB_PATH=/data/m24-verification.sqlite3` to that file. Use distinct local test-user credentials and export `COMPOSE_ENV_FILES` pointing to the file. The API reserves a new object prefix for every fixture. Runs leave fictional artifact and job records in the verification database and bucket.
+
+```sh
+docker compose config --quiet
+docker compose build session-api
+docker compose up -d --no-build --no-deps --wait session-api
+docker compose exec -T session-api python - < tests/fixtures/m24_probe.py
+RUN_COMPOSE_SMOKE=1 RUN_M24_RUNTIME=1 uv run --locked pytest -q
+```
+
+The probe checks real HTTP, SeaweedFS, SQLite, and RabbitMQ. It publishes fictional worker events, reads only its own command deliveries, and prints sanitized outcomes. [Recorded M2.4 evidence](evidence/m2.4/checks.md)

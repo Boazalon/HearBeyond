@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
@@ -41,6 +42,8 @@ ObjectKey = Annotated[
         pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$",
     ),
 ]
+Seconds = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]
+Duration = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
 
 
 class MessageModel(BaseModel):
@@ -54,6 +57,18 @@ class ArtifactRefs(MessageModel):
     transcript: ObjectKey | None = None
     role_map: ObjectKey | None = None
     analysis: ObjectKey | None = None
+
+
+class MediaInput(MessageModel):
+    kind: Literal["full_media", "precut_media"]
+    start_seconds: Seconds
+    duration_seconds: Duration
+
+    @model_validator(mode="after")
+    def validate_precut_offset(self) -> Self:
+        if self.kind == "precut_media" and self.start_seconds != 0:
+            raise ValueError("A pre-cut input starts at zero")
+        return self
 
 
 class TraceHeaders(MessageModel):
@@ -103,10 +118,14 @@ class WorkerMessage(MessageModel):
 
 
 class WorkerCommand(WorkerMessage):
+    media_input: MediaInput | None = None
+
     @model_validator(mode="after")
     def require_stage_inputs(self) -> Self:
         if set(self.artifacts.model_dump(exclude_none=True)) != COMMAND_ARTIFACTS[self.stage]:
             raise ValueError("Command artifacts do not match stage inputs")
+        if self.media_input is not None and self.stage != Stage.MEDIA:
+            raise ValueError("Media input belongs only on media commands")
         return self
 
 
@@ -114,6 +133,14 @@ class WorkerEvent(WorkerMessage):
     kind: EventKind
     occurred_at: AwareDatetime
     failure_reason: FailureReason | None = None
+
+    @field_validator("occurred_at")
+    @classmethod
+    def normalize_timestamp(cls, value: datetime) -> datetime:
+        try:
+            return value.astimezone(UTC)
+        except OverflowError:
+            raise ValueError("Event timestamp falls outside the supported UTC range") from None
 
     @model_validator(mode="after")
     def require_stage_outputs(self) -> Self:

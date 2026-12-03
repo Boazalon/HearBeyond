@@ -14,11 +14,13 @@ from services.messaging import (
     ArtifactRefs,
     EventKind,
     FailureReason,
+    MediaInput,
     Stage,
     TraceHeaders,
     WorkerCommand,
     WorkerEvent,
 )
+from services.session_api.contracts import SessionSource
 
 SCHEMA = """
 BEGIN IMMEDIATE;
@@ -54,7 +56,15 @@ CREATE TABLE IF NOT EXISTS worker_events (
     message_id TEXT PRIMARY KEY NOT NULL,
     job_id TEXT NOT NULL REFERENCES jobs(job_id)
 );
+CREATE TABLE IF NOT EXISTS session_sources (
+    job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(job_id),
+    payload TEXT NOT NULL
+);
 COMMIT;
+"""
+SELECT_JOB = """
+    SELECT jobs.*, session_sources.payload AS source FROM jobs
+    LEFT JOIN session_sources USING (job_id)
 """
 
 
@@ -89,6 +99,7 @@ class Job(BaseModel):
     artifacts: ArtifactRefs
     failure_reason: FailureReason | None = None
     traceparent: str | None = None
+    source: SessionSource | None = None
 
 
 @dataclass(frozen=True)
@@ -123,10 +134,17 @@ class JobStore:
                 raise
 
     def create_media_job(
-        self, owner_id: str, title: str, source_media: str, *, headers: TraceHeaders | None = None
+        self,
+        owner_id: str,
+        title: str,
+        source_media: str,
+        *,
+        headers: TraceHeaders | None = None,
+        source: SessionSource | None = None,
+        job_id: UUID | None = None,
     ) -> Job:
         artifacts = ArtifactRefs(source_media=source_media)
-        return self._create(owner_id, title, Stage.MEDIA, artifacts, headers)
+        return self._create(owner_id, title, Stage.MEDIA, artifacts, headers, source, job_id)
 
     def create_transcript_job(
         self,
@@ -136,12 +154,14 @@ class JobStore:
         *,
         role_map: str | None = None,
         headers: TraceHeaders | None = None,
+        source: SessionSource | None = None,
+        job_id: UUID | None = None,
     ) -> Job:
         artifacts = ArtifactRefs(transcript=transcript, role_map=role_map)
         if artifacts.transcript is None:
             raise ValueError("A transcript reference is required")
         stage = Stage.ANALYSIS if role_map is not None else Stage.ROLES
-        return self._create(owner_id, title, stage, artifacts, headers)
+        return self._create(owner_id, title, stage, artifacts, headers, source, job_id)
 
     def _create(
         self,
@@ -150,10 +170,12 @@ class JobStore:
         stage: Stage,
         artifacts: ArtifactRefs,
         headers: TraceHeaders | None,
+        source: SessionSource | None,
+        job_id: UUID | None,
     ) -> Job:
         now = datetime.now(UTC)
         job = Job(
-            job_id=uuid4(),
+            job_id=job_id or uuid4(),
             owner_id=owner_id,
             title=title.strip(),
             stage=stage,
@@ -162,6 +184,7 @@ class JobStore:
             stage_queued_at=None if stage == Stage.ROLES else now,
             artifacts=artifacts,
             traceparent=headers.traceparent if headers else None,
+            source=source,
         )
         with self._write() as db:
             db.execute(
@@ -173,6 +196,11 @@ class JobStore:
                 """,
                 self._parameters(job),
             )
+            if source is not None:
+                db.execute(
+                    "INSERT INTO session_sources (job_id, payload) VALUES (?, ?)",
+                    (str(job.job_id), source.model_dump_json()),
+                )
             if stage != Stage.ROLES:
                 self._enqueue(db, job)
         return job
@@ -183,6 +211,15 @@ class JobStore:
         with closing(self._connect()) as db:
             return self._load(db, job_id, owner_id=owner_id)
 
+    def list_jobs(self, *, owner_id: str, limit: int, offset: int) -> list[Job]:
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                SELECT_JOB
+                + " WHERE owner_id = ? ORDER BY created_at DESC, job_id LIMIT ? OFFSET ?",
+                (owner_id, limit, offset),
+            ).fetchall()
+        return [self._decode(row) for row in rows]
+
     def confirm_roles(self, job_id: UUID, *, owner_id: str, role_map: str) -> Job:
         if not owner_id:
             raise JobNotFound("Job was not found")
@@ -191,6 +228,8 @@ class JobStore:
             raise ValueError("A role map reference is required")
         with self._write() as db:
             job = self._load(db, job_id, owner_id=owner_id)
+            if job.stage == Stage.ANALYSIS and job.artifacts.role_map == role_map:
+                return job
             if job.stage != Stage.ROLES or job.status != Status.WAITING:
                 raise InvalidTransition("Job is not waiting for speaker roles")
             artifacts = job.artifacts.model_copy(update={"role_map": role_ref.role_map})
@@ -227,7 +266,7 @@ class JobStore:
         started_at = job.stage_started_at
         if event.kind == EventKind.STARTED:
             status = Status.RUNNING
-            started_at = event.occurred_at.astimezone(UTC)
+            started_at = event.occurred_at
         elif event.kind == EventKind.FAILED:
             status = Status.FAILED
         else:
@@ -275,15 +314,25 @@ class JobStore:
     @staticmethod
     def _load(db: sqlite3.Connection, job_id: UUID, *, owner_id: str | None = None) -> Job:
         if owner_id is None:
-            row = db.execute("SELECT * FROM jobs WHERE job_id = ?", (str(job_id),)).fetchone()
+            row = db.execute(SELECT_JOB + " WHERE job_id = ?", (str(job_id),)).fetchone()
         else:
             row = db.execute(
-                "SELECT * FROM jobs WHERE job_id = ? AND owner_id = ?", (str(job_id), owner_id)
+                SELECT_JOB + " WHERE job_id = ? AND owner_id = ?", (str(job_id), owner_id)
             ).fetchone()
         if row is None:
             raise JobNotFound("Job was not found")
+        return JobStore._decode(row)
+
+    @staticmethod
+    def _decode(row: sqlite3.Row) -> Job:
         return Job.model_validate(
-            {**dict(row), "artifacts": ArtifactRefs.model_validate_json(row["artifacts"])}
+            {
+                **dict(row),
+                "artifacts": ArtifactRefs.model_validate_json(row["artifacts"]),
+                "source": SessionSource.model_validate_json(row["source"])
+                if row["source"]
+                else None,
+            }
         )
 
     @staticmethod
@@ -303,6 +352,15 @@ class JobStore:
 
     @staticmethod
     def _enqueue(db: sqlite3.Connection, job: Job) -> None:
+        media_input = None
+        if job.stage == Stage.MEDIA and job.source is not None:
+            media_input = MediaInput(
+                kind=job.source.kind,
+                start_seconds=job.source.source_start_seconds
+                if job.source.kind == "full_media"
+                else 0,
+                duration_seconds=job.source.duration_seconds,
+            )
         command = WorkerCommand(
             schema_version=1,
             message_id=uuid4(),
@@ -312,6 +370,7 @@ class JobStore:
             artifacts=ArtifactRefs(
                 **job.artifacts.model_dump(include=COMMAND_ARTIFACTS[job.stage])
             ),
+            media_input=media_input,
         )
         db.execute(
             """

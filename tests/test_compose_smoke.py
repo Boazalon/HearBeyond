@@ -53,7 +53,7 @@ def test_loopback_health_and_unsigned_s3_denial() -> None:
     s3 = compose("port", "seaweedfs", "8333")
 
     with urlopen(f"http://{api}/health", timeout=5) as response:
-        assert json.load(response)["mode"] == "scaffold"
+        assert json.load(response)["mode"] == "orchestration"
     with pytest.raises(HTTPError) as error:
         urlopen(f"http://{s3}/", timeout=5)
     assert error.value.code == 403
@@ -121,7 +121,12 @@ def test_rabbitmq_durable_topology_and_confirmed_outbox_publish() -> None:
     with ZipFile(sources, "w") as archive:
         for package in ("services", "services/session_api"):
             archive.writestr(f"{package}/__init__.py", "")
-        for module in ("messaging.py", "session_api/job_store.py", "session_api/rabbitmq.py"):
+        for module in (
+            "messaging.py",
+            "session_api/contracts.py",
+            "session_api/job_store.py",
+            "session_api/rabbitmq.py",
+        ):
             archive.write(root / "services" / module, f"services/{module}")
 
     probe = dedent(f"""
@@ -194,4 +199,22 @@ def test_rabbitmq_durable_topology_and_confirmed_outbox_publish() -> None:
         "Mandatory return left the same command pending",
         "Four isolated durable queues verified",
         "Confirmed persistent publish kept its message ID and trace header",
+    ]
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_M24_RUNTIME") != "1", reason="Requires isolated M2.4 settings"
+)
+def test_live_api_intake_through_fictional_worker_events() -> None:
+    probe = Path(__file__).with_name("fixtures") / "m24_probe.py"
+    assert compose(
+        "exec", "-T", "session-api", "python", "-", input_text=probe.read_text()
+    ).splitlines() == [
+        "Multipart 202: two accepted, one missing attachment; transcript owner verified",
+        'Batch body (IDs omitted): [{"index": 0, "status": "accepted"}, '
+        '{"code": "missing_attachment", "detail": "Attach the full source file as the named form file", '
+        '"index": 1, "status": "rejected"}, {"index": 2, "status": "accepted"}]',
+        "Persistent media command published; private S3 input and source offset verified",
+        "Malformed events isolated; valid offset normalized to UTC and outbox still published",
+        "Fictional events: transcript released, repeat role confirmation safe, analysis published and result read",
     ]

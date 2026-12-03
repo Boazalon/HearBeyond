@@ -1,12 +1,12 @@
 # Therapy Session Explorer
 
-Therapy Session Explorer is a Python backend for reviewing short therapy-session excerpts. The planned workflow connects topics and suggested follow-up questions to the client's words and the corresponding playback moment. The current milestone, M2.3, adds the job persistence and messaging foundation to the infrastructure scaffold.
+Therapy Session Explorer is a Python backend for reviewing short therapy-session excerpts. The planned workflow connects topics and suggested follow-up questions to the client's words and playback moments. M2.4 runs the session intake, job library, and messaging lifecycle. The three workers are still startup placeholders.
 
 ## Architecture
 
 | Service | Current behavior |
 | --- | --- |
-| `session-api` | Serves `GET /health`, initializes its SQLite job store, and declares four durable queues when RabbitMQ is configured. |
+| `session-api` | Authenticates two test users, stores inputs, serves owner-scoped job and artifact routes, and runs the RabbitMQ publisher and event consumer. |
 | `media-worker` | Starts a worker placeholder in a container with FFmpeg. |
 | `transcription-worker` | Starts a worker placeholder. |
 | `analysis-worker` | Starts a worker placeholder. |
@@ -15,7 +15,7 @@ Therapy Session Explorer is a Python backend for reviewing short therapy-session
 
 The four application images share a Python base and lockfile. Compose publishes the API and S3 gateway on IPv4 loopback. RabbitMQ and the workers have only the private backend network. Named volumes hold RabbitMQ, SeaweedFS, and the API database at `/data/jobs.sqlite3`. See the [architecture decisions](docs/adr/) and [development log](docs/development-log.md) for scope and verification status.
 
-The job store commits the stage and its next command in one SQLite transaction. A one-batch outbox publisher sends commands with stable IDs and marks them after broker confirmation and routing checks. The delivery model is at least once. Job submission endpoints, a background publisher and event consumer, and worker processing are pending.
+The job store commits stage changes and outgoing commands together. The background publisher marks commands after broker confirmation and routing checks, and the event consumer acknowledges only after the database operation succeeds. The delivery model is at least once.
 
 ## Start the scaffold
 
@@ -26,7 +26,7 @@ umask 077
 cp .env.example .env
 ```
 
-Set `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` to temporary local values. Reuse the same values with the same RabbitMQ volume. The default local ports are `8000` and `8333`, with overrides in `.env.example`.
+Set `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` to temporary local values. Configure `TEST_USER_1_USERNAME`, `TEST_USER_1_PASSWORD`, `TEST_USER_2_USERNAME`, and `TEST_USER_2_PASSWORD` with two distinct usernames and private passwords. Reuse broker credentials with the same RabbitMQ volume and keep each test-user slot assigned to the same owner. The default local ports are `8000` and `8333`.
 
 ```sh
 docker compose config --quiet
@@ -36,7 +36,22 @@ curl --fail --silent http://127.0.0.1:8000/health
 docker compose exec -T media-worker ffmpeg -version
 ```
 
-The health endpoint reports `mode: scaffold`. Worker health checks verify access to the broker and storage ports. Use `docker compose stop` to stop the project while keeping its containers and named volumes.
+The health endpoint reports `mode: orchestration` and whether the broker loop is connected. The API can accept inputs while RabbitMQ reconnects, provided SQLite and S3 are available. Worker health checks verify access to the broker and storage ports. Use `docker compose stop` to stop the project while keeping its containers and named volumes.
+
+## Session API
+
+Open `/docs` for OpenAPI. The `/jobs` routes use HTTP Basic and return only the authenticated owner's data. See the [Requestly walkthrough](docs/requestly.md) for fictional payloads and response examples.
+
+| Route | Behavior |
+| --- | --- |
+| `POST /jobs` | Accepts a single session object or `{"sessions": [...]}`. Use JSON for transcript-only input and multipart with a JSON `manifest` field for media. Named attachment parts match each media item's `attachment` value. |
+| `GET /jobs` | Lists the owner's jobs. Supports `limit` and `offset`. |
+| `GET /jobs/{job_id}` | Shows stage, status, timestamps, source offset, artifact availability, and any safe failure code. |
+| `GET /jobs/{job_id}/transcript` | Reads the private transcript as soon as the job records it. |
+| `PUT /jobs/{job_id}/roles` | Confirms client and therapist labels and queues analysis. Repeating the same mapping returns the current state. |
+| `GET /jobs/{job_id}/result` | Reads the private result when available. |
+
+An intake response returns one outcome per item, with `202` if any item was accepted. A job ID is assigned only after the input is stored in S3 and the SQLite transaction commits. The source URL and original offset stay separate from excerpt-relative turn timestamps. Artifact reads return `409` while an own artifact is pending. Missing jobs and another owner's jobs both return `404`.
 
 ## Development checks
 
@@ -55,4 +70,4 @@ Once all six containers report `healthy`, run the live Compose smoke tests.
 RUN_COMPOSE_SMOKE=1 uv run --locked pytest -q
 ```
 
-The live suite checks service health, loopback bindings, authenticated AMQP and S3 access, the API volume, and which image contains FFmpeg. The M2.3 probe uses isolated expiring RabbitMQ queues to exercise confirmed publishing and an unroutable retry. See the [video checklist](docs/demo-checklist.md) and [evidence guide](docs/evidence/README.md) for reproducible milestone checks.
+The live suite checks service health, access, FFmpeg isolation, and broker confirms. The M2.4 functional probe additionally requires the isolated settings described in the [Requestly walkthrough](docs/requestly.md). It uses fictional worker events. See the [video checklist](docs/demo-checklist.md) and [evidence guide](docs/evidence/README.md).

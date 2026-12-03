@@ -20,3 +20,7 @@ An authenticated streaming proxy could check identity on every media request. It
 ## Consequences and trade-offs
 
 A presigned URL is a bearer credential. Anyone who obtains it can use it until expiry within reach of the local endpoint. Owner authorization applies at issuance. Keep the URL hidden during the demo. The attachment wire format, upload limits, clip URL lifetime, and exact host endpoint remain implementation details. The selected course excerpts still need boundary checks and permission for their intended uses. See [session selection](../sessions.md).
+
+## M2.4 intake and access
+
+JSON carries single or batched transcript submissions. Multipart carries an equivalent JSON manifest and named media parts. Each item is validated and saved independently. The API writes input objects under the server-generated job UUID, then records the job, source metadata, and its first command in a single SQLite transaction. Failed intake can leave a private unreferenced object if an S3 write succeeded before SQLite failed. Role maps use a content-derived key in the job's namespace so identical and conflicting confirmations cannot overwrite each other's payloads. HTTP Basic selects the owner from two configured user slots, and foreign and missing job IDs receive the same response. See the [request examples](../requestly.md).

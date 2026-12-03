@@ -72,6 +72,38 @@ def test_rejects_inconsistent_events(changes: dict) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        "9999-12-31T23:59:59-01:00",
+        "0001-01-01T00:00:00+01:00",
+        "9999-12-31T23:59:59.999999-00:01",
+        "2026-12-03T00:00:00+24:00",
+    ],
+)
+def test_rejects_timestamps_outside_utc_range(timestamp: str) -> None:
+    with pytest.raises(ValidationError):
+        WorkerEvent.model_validate(
+            {**command_fields(), "kind": "started", "occurred_at": timestamp, "artifacts": {}}
+        )
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "expected"),
+    [
+        ("2026-12-03T10:30:00+02:30", datetime(2026, 12, 3, 8, tzinfo=UTC)),
+        ("0001-01-01T01:00:00+01:00", datetime.min.replace(tzinfo=UTC)),
+        ("9999-12-31T22:59:59.999999-01:00", datetime.max.replace(tzinfo=UTC)),
+    ],
+)
+def test_normalizes_valid_offset_timestamps_to_utc(timestamp: str, expected: datetime) -> None:
+    event = WorkerEvent.model_validate(
+        {**command_fields(), "kind": "started", "occurred_at": timestamp, "artifacts": {}}
+    )
+    assert event.occurred_at == expected
+    assert event.occurred_at.tzinfo is UTC
+
+
 def test_trace_headers_exclude_baggage_and_zero_ids() -> None:
     with pytest.raises(ValidationError):
         TraceHeaders.model_validate({"baggage": "customer=fictional"})

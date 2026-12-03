@@ -52,29 +52,28 @@ def open_publisher(
     with pika.BlockingConnection(parameters) as connection:
         channel = connection.channel()
         queues.declare(channel)
-        channel.confirm_delivery()
-
-        def publish(entry: OutboxEntry) -> None:
-            # In confirm mode, Pika raises on a broker NACK or a mandatory return.
-            channel.basic_publish(
-                exchange="",
-                routing_key=queues.command(entry.command.stage),
-                body=entry.command.model_dump_json(exclude_none=True).encode(),
-                mandatory=True,
-                properties=pika.BasicProperties(
-                    content_type="application/json",
-                    message_id=str(entry.command.message_id),
-                    delivery_mode=pika.DeliveryMode.Persistent,
-                    headers=entry.headers.model_dump(exclude_none=True),
-                ),
-            )
-
-        yield publish
+        yield confirmed_publisher(channel, queues)
 
 
-def initialize_broker() -> None:
-    with open_publisher(broker_parameters()):
-        pass
+def confirmed_publisher(channel: BlockingChannel, queues: Queues) -> Callable[[OutboxEntry], None]:
+    channel.confirm_delivery()
+
+    def publish(entry: OutboxEntry) -> None:
+        # In confirm mode, Pika raises on a broker NACK or a mandatory return.
+        channel.basic_publish(
+            exchange="",
+            routing_key=queues.command(entry.command.stage),
+            body=entry.command.model_dump_json(exclude_none=True).encode(),
+            mandatory=True,
+            properties=pika.BasicProperties(
+                content_type="application/json",
+                message_id=str(entry.command.message_id),
+                delivery_mode=pika.DeliveryMode.Persistent,
+                headers=entry.headers.model_dump(exclude_none=True),
+            ),
+        )
+
+    return publish
 
 
 def publish_pending(
