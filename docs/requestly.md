@@ -60,3 +60,46 @@ RUN_COMPOSE_SMOKE=1 RUN_M25_RUNTIME=1 uv run --locked pytest -q
 ```
 
 These commands assume RabbitMQ and SeaweedFS are already running. The live probe sends a malformed command and replays an actual outbox command on the isolated queue. The analysis worker publishes every completion event. [Recorded M2.5 evidence](evidence/m2.5/checks.md)
+
+## Exercise both media paths
+
+Generate the files with FFmpeg in a private temporary directory. The video is a synthetic test pattern with a sine tone. The WAV is a separate synthetic excerpt. The fictional YouTube reference is metadata and no request is sent to YouTube.
+
+```sh
+media_dir=$(mktemp -d)
+ffmpeg -v error -f lavfi -i testsrc2=size=160x120:rate=25 \
+  -f lavfi -i sine=frequency=500:sample_rate=16000 -t 4 \
+  -c:v libx264 -threads 2 -c:a aac "$media_dir/synthetic.mp4"
+ffmpeg -v error -f lavfi -i sine=frequency=1000:sample_rate=16000 \
+  -t 2 -ac 1 -c:a pcm_s16le "$media_dir/synthetic.wav"
+```
+
+Send two separate multipart `POST /jobs` requests as user 1. For each request put one of these objects in the text field `manifest` and attach its matching file under the field `media`.
+
+```json
+{"kind":"full_media","title":"Synthetic full source","source_url":"https://youtu.be/Fiction1234","source_start_seconds":1,"duration_seconds":2,"attachment":"media"}
+```
+
+```json
+{"kind":"precut_media","title":"Synthetic excerpt","source_url":"https://youtu.be/Fiction1234","source_start_seconds":18,"duration_seconds":2,"attachment":"media"}
+```
+
+1. Attach `synthetic.mp4` for the full source. The worker selects seconds 1 through 3. Attach `synthetic.wav` for the prepared excerpt. The stored source offset is 18 seconds and the worker processes the audio from local time zero.
+2. Poll `GET /jobs/<job-id>` for `role_confirmation/waiting`; then `GET /jobs/<job-id>/transcript` returns the fictional mock turns in the excerpt interval `[0, 2]`.
+3. Send `PUT /jobs/<job-id>/roles` with `{"therapist":"speaker-0","client":"speaker-1"}`. A repeat leaves the analysis revision at 4.
+4. Once status is `analysis/finished`, read `GET /jobs/<job-id>/result`. It returns mock analysis. Repeat the private GETs or role request as user 2 to verify HTTP `404`.
+
+If the selected audio or video track does not cover the requested interval, the accepted job ends at `media/failed` with `failure_reason: invalid_media_boundaries`. Check the tracks in the attachment or submit a shorter interval.
+
+### Run the isolated media probe
+
+Point `COMPOSE_ENV_FILES` to a private settings file with `RABBITMQ_NAMESPACE=m26-verification` and `JOB_DB_PATH=/data/m26-verification.sqlite3`. On a running test stack use the following commands. The automated probe generates its own synthetic inputs, uses the actual workers, and prints timing and access checks without disclosing object keys or text.
+
+```sh
+docker compose config --quiet
+docker compose build session-api media-worker transcription-worker analysis-worker
+docker compose up -d --no-build --no-deps --wait session-api media-worker transcription-worker analysis-worker
+RUN_COMPOSE_SMOKE=1 RUN_M26_RUNTIME=1 uv run --locked pytest -q -s
+```
+
+The M2.4 and M2.5 live probes require their respective isolated namespaces and run separately. See the [M2.6 verification commands and output](evidence/m2.6/checks.md).

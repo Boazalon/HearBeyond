@@ -1,21 +1,21 @@
 # Therapy Session Explorer
 
-Therapy Session Explorer is a Python backend for reviewing short therapy-session excerpts. The planned workflow connects topics and suggested follow-up questions to the client's words and playback moments. M2.5 supports end-to-end transcript-only jobs with a deterministic mock analyzer. The media and transcription workers remain startup placeholders.
+Therapy Session Explorer is a Python backend for reviewing short therapy-session excerpts. The planned workflow connects topics and suggested follow-up questions to the client's words and playback moments. M2.6 processes uploaded media with FFmpeg and runs both media and transcript-only jobs through deterministic mock transcription and analysis as applicable.
 
 ## Architecture
 
 | Service | Current behavior |
 | --- | --- |
 | `session-api` | Authenticates two test users, stores inputs, serves owner-scoped job and artifact routes, and runs the RabbitMQ publisher and event consumer. |
-| `media-worker` | Starts a worker placeholder in a container with FFmpeg. |
-| `transcription-worker` | Starts a worker placeholder. |
+| `media-worker` | Probes full sources or prepared excerpts, produces a clip and mono PCM WAV with FFmpeg, and stores both privately. |
+| `transcription-worker` | Validates the PCM audio and stores a fictional timestamped transcript for speaker-role confirmation. |
 | `analysis-worker` | Reads transcripts and roles from private S3, writes mock findings and follow-up questions, and publishes progress through RabbitMQ. |
 | `rabbitmq` | Provides authenticated AMQP on the private Compose network. |
 | `seaweedfs` | Provides authenticated S3 and initializes the private `therapy-sessions` bucket. |
 
 The four application images share a Python base and lockfile. Compose publishes the API and S3 gateway on IPv4 loopback. RabbitMQ and the workers have only the private backend network. Named volumes hold RabbitMQ, SeaweedFS, and the API database at `/data/jobs.sqlite3`. See the [architecture decisions](docs/adr/) and [development log](docs/development-log.md) for scope and verification status.
 
-The job store commits stage changes and outgoing commands together. The analysis worker conditionally stores one private result per job revision, confirms its completion event, and then acknowledges the command. On redelivery it can reuse that revision's stored result. The delivery model is at least once.
+The job store commits stage changes and outgoing commands together. Workers conditionally store private artifacts by job and stage revision, confirm the completion event, and then acknowledge the command. Media processing writes a completion manifest after both output objects are stored. Replays reuse completed artifacts under an at-least-once delivery model.
 
 ## Start the services
 
@@ -53,6 +53,8 @@ Open `/docs` for OpenAPI. The `/jobs` routes use HTTP Basic and return only the 
 
 An intake response returns one outcome per item, with `202` if any item was accepted. A job ID is assigned only after the input is stored in S3 and the SQLite transaction commits. The source URL and original offset stay separate from excerpt-relative turn timestamps. Artifact reads return `409` while an own artifact is pending. Missing jobs and another owner's jobs both return `404`.
 
+For media, attach the whole source with `full_media` or attach only the excerpt with `precut_media`. The worker selects the interval only for full sources. FFprobe verifies that the requested interval is covered by the selected audio and video tracks and checks the rendered outputs before storage. A boundary failure is reported as `invalid_media_boundaries`. The worker produces H.264/AAC MP4 for video or WAV for audio-only inputs, plus mono 16 kHz, 16-bit PCM WAV for transcription. The mock transcript is available at `role_confirmation/waiting`. Its speaker labels are `speaker-0` and `speaker-1` and its fictional text is deterministic. The Deepgram adapter is exercised through mocked HTTP. The Compose worker uses the offline mock.
+
 For a transcript, include known roles to queue analysis immediately, or omit them and use `PUT /jobs/{job_id}/roles` later. When the job is finished, the result identifies itself as `analysis_type: mock` and `analyzer_version: mock-v1`. Its topic, feeling, turn-ID, and question fields exercise the workflow with deterministic keyword rules. Real AI analysis, full citation validation, playback, and reuse across submissions are later milestones.
 
 ## Development checks
@@ -72,4 +74,4 @@ Once all six containers report `healthy`, run the live Compose smoke tests.
 RUN_COMPOSE_SMOKE=1 uv run --locked pytest -q
 ```
 
-The live suite checks service health, access, FFmpeg isolation, and broker confirms. Add `RUN_M25_RUNTIME=1` with the [isolated Requestly settings](docs/requestly.md#run-the-isolated-live-probe) to verify both transcript paths with the running mock worker. The older M2.4 fictional-event probe runs separately against the M2.4 configuration. See the [video checklist](docs/demo-checklist.md) and [evidence guide](docs/evidence/README.md).
+The live suite checks service health, access, FFmpeg isolation, and broker confirms. Add `RUN_M25_RUNTIME=1` with the [isolated Requestly settings](docs/requestly.md#run-the-isolated-live-probe) to verify both transcript paths with the running mock worker. Add `RUN_M26_RUNTIME=1` with the [isolated media settings](docs/requestly.md#run-the-isolated-media-probe) for both synthetic media paths through all four services. The older M2.4 fictional-event probe runs separately against the M2.4 configuration. See the [video checklist](docs/demo-checklist.md) and [evidence guide](docs/evidence/README.md).

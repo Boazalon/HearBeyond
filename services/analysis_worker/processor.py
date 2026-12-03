@@ -4,10 +4,7 @@ from services.analysis_worker.analyzer import AnalysisResult, Analyzer
 from services.messaging import WorkerCommand
 from services.session_api.contracts import SpeakerRoles, Transcript
 from services.session_api.storage import ArtifactMissing, ArtifactStore, InvalidArtifact
-
-
-class InvalidAnalysisInput(ValueError):
-    pass
+from services.worker_runtime import InvalidWorkInput
 
 
 class AnalysisProcessor:
@@ -31,9 +28,9 @@ class AnalysisProcessor:
             transcript = Transcript.model_validate(self.storage.get_json(transcript_key))
             roles = SpeakerRoles.model_validate(self.storage.get_json(roles_key))
         except (ArtifactMissing, InvalidArtifact, ValidationError):
-            raise InvalidAnalysisInput("Analysis input is missing or invalid") from None
+            raise InvalidWorkInput("Analysis input is missing or invalid") from None
         if not transcript.contains_roles(roles):
-            raise InvalidAnalysisInput("Confirmed roles do not match the transcript")
+            raise InvalidWorkInput("Confirmed roles do not match the transcript")
 
         result = self.analyzer.analyze(transcript, roles)
         if not self.storage.put_json_if_absent(result_key, result.model_dump_json().encode()):
@@ -44,4 +41,4 @@ class AnalysisProcessor:
         try:
             AnalysisResult.model_validate(self.storage.get_json(key))
         except (InvalidArtifact, ValidationError):
-            raise InvalidAnalysisInput("The existing mock result is invalid") from None
+            raise InvalidWorkInput("The existing mock result is invalid") from None

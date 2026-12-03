@@ -16,7 +16,8 @@ COPY --from=dependencies /app/.venv /app/.venv
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
-COPY services/worker_placeholder.py services/check_dependencies.py services/
-COPY services/media_worker/main.py services/media_worker/main.py
+COPY services/broker.py services/messaging.py services/check_dependencies.py services/worker_runtime.py services/media_format.py services/
+COPY services/session_api/contracts.py services/session_api/storage.py services/session_api/
+COPY services/media_worker/*.py services/media_worker/
 USER 10001:10001
 CMD ["python", "-m", "services.media_worker.main"]

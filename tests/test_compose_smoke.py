@@ -234,3 +234,49 @@ def test_live_transcript_paths_with_actual_mock_worker() -> None:
         "Malformed command followed by worker completion; original result unchanged after replay",
         "Second owner: job, transcript, and result all returned 404",
     ]
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_M26_RUNTIME") != "1", reason="Requires isolated M2.6 settings"
+)
+def test_live_media_paths_with_actual_ffmpeg_and_mock_workers() -> None:
+    generation = dedent("""
+        import base64
+        import subprocess
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory(prefix="therapy-m26-fixture-") as directory:
+            for video_duration in (4, 1):
+                fixture = Path(directory) / f"synthetic-{video_duration}.mp4"
+                subprocess.run([
+                    "ffmpeg", "-v", "error", "-f", "lavfi",
+                    "-i", f"testsrc2=size=160x120:rate=25:duration={video_duration}",
+                    "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=16000:duration=4",
+                    "-c:v", "libx264", "-threads", "2", "-c:a", "aac", str(fixture),
+                ], timeout=15, check=True)
+                print(base64.b64encode(fixture.read_bytes()).decode())
+    """)
+    encoded, uneven = compose(
+        "exec", "-T", "media-worker", "python", "-", input_text=generation
+    ).splitlines()
+    probe = Path(__file__).with_name("fixtures") / "m26_probe.py"
+    script = (
+        probe.read_text()
+        + f"\nfrom base64 import b64decode\nmain(b64decode({encoded!r}), b64decode({uneven!r}))\n"
+    )
+    output = compose("exec", "-T", "session-api", "python", "-", input_text=script).splitlines()
+    print("\n".join(output))
+    assert len(output) == 7
+    assert output[0] == (
+        "Video 1s, audio 4s, requested 2s-3s: media/failed (invalid_media_boundaries), no manifest"
+    )
+    assert output[1].startswith("full_media: probe source=")
+    assert "clip=2." in output[1] and "(mp4)" in output[1] and "offset=1s" in output[1]
+    assert output[2] == (
+        "precut_media: probe source=2.000s, clip=2.000s (wav), "
+        "PCM=2.000s (mono, 16-bit, 16000 Hz), YouTube offset=18s"
+    )
+    assert output[-1] == (
+        "Malformed commands did not block the workers; second owner 404 and unsigned S3 clip 403"
+    )

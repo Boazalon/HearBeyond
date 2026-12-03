@@ -22,7 +22,7 @@ x-application-dependencies: &application-dependencies
 
 x-worker: &worker
   depends_on: *application-dependencies
-  environment: *infrastructure-environment
+  environment: *job-environment
   networks: [backend]
   healthcheck:
     test: ["CMD", "python", "-m", "services.check_dependencies"]
@@ -72,7 +72,6 @@ services:
 
   analysis-worker:
     <<: *worker
-    environment: *job-environment
     build:
       context: .
       dockerfile: services/analysis_worker/Dockerfile

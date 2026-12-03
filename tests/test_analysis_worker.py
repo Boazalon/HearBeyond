@@ -1,6 +1,7 @@
 import io
 import json
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -12,11 +13,14 @@ from botocore.exceptions import ClientError
 
 from services.analysis_worker.analyzer import MockAnalyzer
 from services.analysis_worker.processor import AnalysisProcessor
-from services.analysis_worker.worker import ATTEMPT_HEADER, MAX_ATTEMPTS, AnalysisWorker
+from services.analysis_worker.worker import analysis_artifacts
 from services.broker import Queues
-from services.messaging import WorkerCommand, WorkerEvent
+from services.messaging import Stage, WorkerCommand, WorkerEvent
 from services.session_api.contracts import SpeakerRoles, Transcript
 from services.session_api.storage import ArtifactStore, StorageUnavailable
+from services.worker_runtime import MAX_ATTEMPTS, StageWorker, attempt_header
+
+ATTEMPT_HEADER = attempt_header(Stage.ANALYSIS)
 
 TRANSCRIPT = {
     "turns": [
@@ -100,7 +104,7 @@ def deliver(worker, command, consumer, publisher, *, body=None, attempt=1, proce
             headers={ATTEMPT_HEADER: attempt, "traceparent": TRACE},
         ),
         command.model_dump_json(exclude_none=True).encode() if body is None else body,
-        process or worker.processor.process,
+        process or worker.process,
         Mock(),
     )
 
@@ -168,7 +172,7 @@ def test_conditional_conflict_preserves_concurrent_result(job, monkeypatch):
 
 def test_confirm_failure_leaves_delivery_unacknowledged_and_reuses_result(job):
     command, analyzer, fake, processor = job
-    worker = AnalysisWorker(processor, Queues())
+    worker = StageWorker(Stage.ANALYSIS, partial(analysis_artifacts, processor), Queues())
     consumer, publisher = Mock(), Mock()
 
     def check_publish(**message):
@@ -197,7 +201,7 @@ def test_confirm_failure_leaves_delivery_unacknowledged_and_reuses_result(job):
 @pytest.mark.parametrize("damage", ["missing-transcript", "invalid-roles", "wrong-speakers"])
 def test_invalid_artifacts_produce_confirmed_failed_event(job, damage):
     command, analyzer, fake, processor = job
-    worker = AnalysisWorker(processor, Queues())
+    worker = StageWorker(Stage.ANALYSIS, partial(analysis_artifacts, processor), Queues())
     if damage == "missing-transcript":
         fake.objects.pop(command.artifacts.transcript)
     elif damage == "invalid-roles":
@@ -216,7 +220,7 @@ def test_invalid_artifacts_produce_confirmed_failed_event(job, damage):
 
 def test_transient_failure_transfers_persistent_retry_before_disposition(job):
     command, _, _, processor = job
-    worker = AnalysisWorker(processor, Queues())
+    worker = StageWorker(Stage.ANALYSIS, partial(analysis_artifacts, processor), Queues())
     combined = Mock()
     temporary = Mock(side_effect=StorageUnavailable("fixture outage"))
     deliver(worker, command, combined.consumer, combined.publisher, process=temporary)
@@ -238,7 +242,7 @@ def test_transient_failure_transfers_persistent_retry_before_disposition(job):
 
 def test_retry_budget_ends_with_confirmed_failure(job):
     command, _, _, processor = job
-    worker = AnalysisWorker(processor, Queues())
+    worker = StageWorker(Stage.ANALYSIS, partial(analysis_artifacts, processor), Queues())
     consumer, publisher = Mock(), Mock()
     temporary = Mock(side_effect=StorageUnavailable("fixture outage"))
     deliver(worker, command, consumer, publisher, attempt=MAX_ATTEMPTS, process=temporary)
@@ -251,7 +255,7 @@ def test_retry_budget_ends_with_confirmed_failure(job):
 
 def test_malformed_and_out_of_scope_commands_do_not_block_valid_delivery(job):
     command, _, _, processor = job
-    worker = AnalysisWorker(processor, Queues())
+    worker = StageWorker(Stage.ANALYSIS, partial(analysis_artifacts, processor), Queues())
     consumer, publisher = Mock(), Mock()
     deliver(worker, command, consumer, publisher, body=b"{malformed")
     forged = command.model_dump(mode="json")
@@ -267,7 +271,7 @@ def test_malformed_and_out_of_scope_commands_do_not_block_valid_delivery(job):
 
 def test_worker_pumps_broker_io_while_processing(job, monkeypatch):
     command, _, _, processor = job
-    worker = AnalysisWorker(processor, Queues())
+    worker = StageWorker(Stage.ANALYSIS, partial(analysis_artifacts, processor), Queues())
     connection, publisher, consumer = Mock(), Mock(), Mock()
     connection.channel.side_effect = [publisher, consumer]
     consumer.consume.return_value = iter(

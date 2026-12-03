@@ -29,6 +29,7 @@ class EventKind(StrEnum):
 
 class FailureReason(StrEnum):
     INVALID_INPUT = "invalid_input"
+    INVALID_MEDIA_BOUNDARIES = "invalid_media_boundaries"
     DEPENDENCY_UNAVAILABLE = "dependency_unavailable"
     PROCESSING_FAILED = "processing_failed"
     RETRY_EXHAUSTED = "retry_exhausted"

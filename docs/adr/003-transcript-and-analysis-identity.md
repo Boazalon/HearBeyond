@@ -24,3 +24,7 @@ Separate owner-scoped identities make cache invalidation explicit and may store 
 ## M2.5 mock worker
 
 The mock analyzer takes the normalized transcript and confirmed roles via a small provider interface. It groups keyword matches from client turns, preserves their order within a topic, and marks every result `mock-v1`. Its private result key includes the job ID and stage revision. Conditional object creation prevents competing deliveries from overwriting that result, and a replay can publish completion using the stored result. This identity is per job revision. Reuse between submissions and validation of evidence from a real model remain separate milestones.
+
+## M2.6 transcription normalization
+
+Transcription reads verified PCM frames to establish the excerpt duration, then validates provider output with the same transcript schema used by the API. Stable time ordering and ordinal turn IDs retain neutral speaker labels for owner role confirmation. A Deepgram transport adapter maps diarized utterances using an injected HTTP client. The worker uses the deterministic mock in Compose, so this milestone can verify the entire pipeline offline. A conditional write under the job and transcription revision supports delivery replay. Cross-submission caching and live provider verification remain pending.
