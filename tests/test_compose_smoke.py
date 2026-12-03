@@ -1,9 +1,13 @@
 import json
 import os
 import subprocess
+from base64 import b64encode
+from io import BytesIO
+from pathlib import Path
 from textwrap import dedent
 from urllib.error import HTTPError
 from urllib.request import urlopen
+from zipfile import ZipFile
 
 import pytest
 
@@ -109,3 +113,85 @@ def test_ffmpeg_is_in_the_media_image_only() -> None:
             "-c",
             "import shutil; assert not shutil.which('ffmpeg')",
         )
+
+
+def test_rabbitmq_durable_topology_and_confirmed_outbox_publish() -> None:
+    root = Path(__file__).resolve().parents[1]
+    sources = BytesIO()
+    with ZipFile(sources, "w") as archive:
+        for package in ("services", "services/session_api"):
+            archive.writestr(f"{package}/__init__.py", "")
+        for module in ("messaging.py", "session_api/job_store.py", "session_api/rabbitmq.py"):
+            archive.write(root / "services" / module, f"services/{module}")
+
+    probe = dedent(f"""
+        import sys
+        from base64 import b64decode
+        from pathlib import Path
+        from tempfile import mkdtemp
+        from uuid import uuid4
+
+        import pika
+
+        directory = Path(mkdtemp(prefix="m23-broker-probe-"))
+        source_bundle = directory / "source.zip"
+        source_bundle.write_bytes(b64decode({b64encode(sources.getvalue()).decode()!r}))
+        sys.path.insert(0, str(source_bundle))
+
+        from services.messaging import Stage, TraceHeaders, WorkerCommand
+        from services.session_api.job_store import JobStore
+        from services.session_api.rabbitmq import Queues, broker_parameters, open_publisher, publish_pending
+
+        namespace = "m23-smoke-" + uuid4().hex
+        queues = Queues(namespace=namespace, expires_ms=120_000)
+        store = JobStore(directory / "jobs.sqlite3")
+        headers = TraceHeaders(traceparent="00-" + "a" * 32 + "-" + "b" * 16 + "-01")
+        store.create_media_job("owner-fixture", "Fictional job", "fixtures/source.mp4", headers=headers)
+        original, = store.pending_commands()
+        params = broker_parameters()
+
+        class MissingQueues(Queues):
+            def declare(self, channel):
+                pass
+
+        try:
+            with open_publisher(params, MissingQueues(namespace=namespace)) as publish:
+                publish_pending(store, publish)
+        except pika.exceptions.UnroutableError:
+            assert JobStore(store.database).pending_commands() == [original]
+        else:
+            raise AssertionError("Missing route was not reported")
+        print("Mandatory return left the same command pending")
+
+        with open_publisher(params, queues) as publish:
+            assert publish_pending(store, publish) == 1
+        assert not store.pending_commands()
+
+        with pika.BlockingConnection(params) as connection:
+            channel = connection.channel()
+            names = [queues.command(stage) for stage in (Stage.MEDIA, Stage.TRANSCRIPTION, Stage.ANALYSIS)]
+            names.append(queues.events)
+            for name in names:
+                channel.queue_declare(name, passive=True)
+            for name in names:
+                check = connection.channel()
+                try:
+                    check.queue_declare(name, durable=False, arguments={{"x-expires": queues.expires_ms}})
+                except pika.exceptions.ChannelClosedByBroker as error:
+                    assert error.reply_code == 406 and "durable" in error.reply_text
+                else:
+                    raise AssertionError("Queue was not durable")
+            print("Four isolated durable queues verified")
+
+            delivery, props, body = channel.basic_get(queues.command(Stage.MEDIA), auto_ack=False)
+            assert props.delivery_mode == 2 and props.message_id == str(original.command.message_id)
+            assert props.headers == headers.model_dump(exclude_none=True)
+            assert WorkerCommand.model_validate_json(body) == original.command
+            channel.basic_ack(delivery.delivery_tag)
+        print("Confirmed persistent publish kept its message ID and trace header")
+        """)
+    assert compose("exec", "-T", "session-api", "python", "-", input_text=probe).splitlines() == [
+        "Mandatory return left the same command pending",
+        "Four isolated durable queues verified",
+        "Confirmed persistent publish kept its message ID and trace header",
+    ]

@@ -1,19 +1,21 @@
 # Therapy Session Explorer
 
-Therapy Session Explorer is a Python backend for reviewing short therapy-session excerpts. The planned workflow connects topics and suggested follow-up questions to the client's words and the corresponding playback moment. This repository currently contains the M2.2 infrastructure scaffold.
+Therapy Session Explorer is a Python backend for reviewing short therapy-session excerpts. The planned workflow connects topics and suggested follow-up questions to the client's words and the corresponding playback moment. The current milestone, M2.3, adds the job persistence and messaging foundation to the infrastructure scaffold.
 
 ## Architecture
 
 | Service | Current behavior |
 | --- | --- |
-| `session-api` | Serves `GET /health` and mounts the future SQLite data directory. |
+| `session-api` | Serves `GET /health`, initializes its SQLite job store, and declares four durable queues when RabbitMQ is configured. |
 | `media-worker` | Starts a worker placeholder in a container with FFmpeg. |
 | `transcription-worker` | Starts a worker placeholder. |
 | `analysis-worker` | Starts a worker placeholder. |
 | `rabbitmq` | Provides authenticated AMQP on the private Compose network. |
 | `seaweedfs` | Provides authenticated S3 and initializes the private `therapy-sessions` bucket. |
 
-The four application images share a Python base and lockfile. Compose publishes the API and S3 gateway on IPv4 loopback. RabbitMQ and the workers have only the private backend network. Named volumes hold RabbitMQ, SeaweedFS, and future SQLite state. See the [architecture decisions](docs/adr/) and [development log](docs/development-log.md) for scope and verification status.
+The four application images share a Python base and lockfile. Compose publishes the API and S3 gateway on IPv4 loopback. RabbitMQ and the workers have only the private backend network. Named volumes hold RabbitMQ, SeaweedFS, and the API database at `/data/jobs.sqlite3`. See the [architecture decisions](docs/adr/) and [development log](docs/development-log.md) for scope and verification status.
+
+The job store commits the stage and its next command in one SQLite transaction. A one-batch outbox publisher sends commands with stable IDs and marks them after broker confirmation and routing checks. The delivery model is at least once. Job submission endpoints, a background publisher and event consumer, and worker processing are pending.
 
 ## Start the scaffold
 
@@ -53,4 +55,4 @@ Once all six containers report `healthy`, run the live Compose smoke tests.
 RUN_COMPOSE_SMOKE=1 uv run --locked pytest -q
 ```
 
-The live suite checks service health, loopback bindings, authenticated AMQP and S3 access, the API volume, and which image contains FFmpeg. See the [video checklist](docs/demo-checklist.md) and [evidence guide](docs/evidence/README.md) for reproducible milestone checks.
+The live suite checks service health, loopback bindings, authenticated AMQP and S3 access, the API volume, and which image contains FFmpeg. The M2.3 probe uses isolated expiring RabbitMQ queues to exercise confirmed publishing and an unroutable retry. See the [video checklist](docs/demo-checklist.md) and [evidence guide](docs/evidence/README.md) for reproducible milestone checks.

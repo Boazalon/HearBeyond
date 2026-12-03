@@ -21,3 +21,9 @@ Direct API publication after a SQLite commit is shorter and leaves a crash windo
 ## Consequences and trade-offs
 
 Delivery is at least once. Duplicates can occur after a broker confirm or before an ACK. Stable artifacts and guarded transitions limit repeat work. A crash after a provider accepts a request but before its output is stored can still cause a second paid call. Queue names, retry limits and delay, startup probes, and image tags are implementation details.
+
+## M2.3 implementation details
+
+- Each state change uses `BEGIN IMMEDIATE` to serialize writers before reading the current revision. The same transaction writes the job change, any outgoing command, and any newly applied event ID. Stage revisions increase on stage changes. Worker `started` events are advisory, so a valid completion or failure can advance directly from `waiting`.
+- The publisher uses the broker's default exchange, a durable queue name as routing key, persistent messages, and mandatory publishing in confirm mode. It operates in a short, single-thread-owned connection context. Each batch stops on the first error and leaves the failed command pending. Background scheduling and retry policy remain future runtime work.
+- The outbox persists a UUID, the versioned command body, and an optional W3C `traceparent` header so replay can use the same identity and context. Consumer-side deduplication by stage revision and stable artifacts is still required when workers are implemented.

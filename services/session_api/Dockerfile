@@ -11,9 +11,11 @@ FROM ${PYTHON_IMAGE}
 WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    JOB_DB_PATH=/data/jobs.sqlite3
 COPY --from=dependencies /app/.venv /app/.venv
 RUN mkdir /data && chown 10001:10001 /data
-COPY services/session_api/main.py services/session_api/main.py
+COPY services/messaging.py services/messaging.py
+COPY services/session_api/*.py services/session_api/
 USER 10001:10001
 CMD ["python", "-m", "uvicorn", "services.session_api.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
