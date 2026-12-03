@@ -1,0 +1,7 @@
+**
+!pyproject.toml
+!uv.lock
+!services/
+!services/**/*.py
+!services/**/Dockerfile
+**/__pycache__/

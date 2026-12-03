@@ -1,0 +1,116 @@
+name: therapy-session-explorer
+
+x-infrastructure-environment: &infrastructure-environment
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_PORT: "5672"
+  S3_ENDPOINT_URL: http://seaweedfs:8333
+
+x-application-dependencies: &application-dependencies
+  rabbitmq:
+    condition: service_healthy
+  seaweedfs:
+    condition: service_healthy
+
+x-worker: &worker
+  depends_on: *application-dependencies
+  environment: *infrastructure-environment
+  networks: [backend]
+  healthcheck:
+    test: ["CMD", "python", "-m", "services.check_dependencies"]
+    interval: 30s
+    timeout: 5s
+    start_interval: 2s
+    start_period: 10s
+    retries: 3
+
+services:
+  session-api:
+    build:
+      context: .
+      dockerfile: services/session_api/Dockerfile
+    depends_on: *application-dependencies
+    environment:
+      <<: *infrastructure-environment
+      RABBITMQ_USERNAME: "${RABBITMQ_USERNAME:?Set RABBITMQ_USERNAME}"
+      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}"
+      AWS_ACCESS_KEY_ID: "${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}"
+      AWS_SECRET_ACCESS_KEY: "${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}"
+      S3_BUCKET: therapy-sessions
+    ports:
+      - "127.0.0.1:${SESSION_API_PORT:-8000}:8000"
+    volumes:
+      - session-data:/data
+    networks: [backend, local-access]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 15s
+      timeout: 4s
+      start_interval: 2s
+      start_period: 10s
+      retries: 3
+
+  media-worker:
+    <<: *worker
+    build:
+      context: .
+      dockerfile: services/media_worker/Dockerfile
+
+  transcription-worker:
+    <<: *worker
+    build:
+      context: .
+      dockerfile: services/transcription_worker/Dockerfile
+
+  analysis-worker:
+    <<: *worker
+    build:
+      context: .
+      dockerfile: services/analysis_worker/Dockerfile
+
+  rabbitmq:
+    image: rabbitmq:4.4.1-alpine@sha256:f25fbfbdb2754040e334ec6d6290a72d789027fadf7ee1702fadc7695cc90c77
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: "${RABBITMQ_USERNAME:?Set RABBITMQ_USERNAME}"
+      RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_listener", "5672"]
+      interval: 20s
+      timeout: 8s
+      start_interval: 3s
+      start_period: 30s
+      retries: 4
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
+    command: ["mini", "-dir=/data"]
+    environment:
+      AWS_ACCESS_KEY_ID: "${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}"
+      AWS_SECRET_ACCESS_KEY: "${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}"
+      S3_BUCKET: therapy-sessions
+    ports:
+      - "127.0.0.1:${S3_PORT:-8333}:8333"
+    volumes:
+      - seaweedfs-data:/data
+    networks: [backend, local-access]
+    healthcheck:
+      # The S3 root must respond while rejecting unsigned bucket listing.
+      test: ["CMD-SHELL", "test \"$$(curl -sS -m 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:8333/)\" = 403"]
+      interval: 15s
+      timeout: 4s
+      start_interval: 2s
+      start_period: 20s
+      retries: 4
+
+networks:
+  backend:
+    internal: true
+  local-access:
+
+volumes:
+  session-data:
+  rabbitmq-data:
+  seaweedfs-data:
