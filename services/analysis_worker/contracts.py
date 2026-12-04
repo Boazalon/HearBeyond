@@ -1,7 +1,7 @@
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import Field, StringConstraints, field_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from services.session_api.contracts import InputModel, TurnId
 
@@ -88,16 +88,39 @@ class RejectedItem(InputModel):
     ]
 
 
+AnalysisType = Literal["mock", "openrouter"]
+CONFIGURED_MODEL = r"^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*(?::free)?$"
+CONFIGURED_ENDPOINT = r"^[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9-]*)*$"
+
+
+class OpenRouterProvenance(InputModel):
+    provider: Literal["openrouter"] = "openrouter"
+    model: Annotated[str, StringConstraints(max_length=128, pattern=CONFIGURED_MODEL)]
+    endpoint: Annotated[str, StringConstraints(max_length=128, pattern=CONFIGURED_ENDPOINT)]
+    prompt_version: Annotated[str, StringConstraints(pattern=r"^therapy-evidence-v[1-9][0-9]*$")]
+
+
 class AnalysisResult(InputModel):
     schema_version: Literal[2]
     candidate_schema_version: Literal[1]
-    analysis_type: Literal["mock"]
-    analyzer_version: Literal["mock-v2"]
+    analysis_type: AnalysisType
+    analyzer_version: Literal["mock-v2", "openrouter-v1"]
+    provenance: OpenRouterProvenance | None = None
     validator_version: Literal["evidence-v1"]
     evidence_status: Literal["supported", "insufficient_evidence"]
     topics: list[Topic]
     follow_up_questions: list[FollowUp] = Field(max_length=MAX_QUESTIONS)
     rejections: list[RejectedItem]
+
+    @model_validator(mode="after")
+    def check_provenance(self) -> Self:
+        if self.analysis_type == "mock":
+            valid = self.analyzer_version == "mock-v2" and self.provenance is None
+        else:
+            valid = self.analyzer_version == "openrouter-v1" and self.provenance is not None
+        if not valid:
+            raise ValueError("Analysis provenance does not match the analyzer")
+        return self
 
 
 class LegacyObservation(InputModel):
@@ -124,5 +147,6 @@ class LegacyAnalysisResult(InputModel):
     follow_up_questions: list[LegacyFollowUp]
 
 
-def result_key(job_id: UUID, stage_revision: int) -> str:
-    return f"jobs/{job_id}/analysis/{stage_revision}/mock-v2.json"
+def result_key(job_id: UUID, stage_revision: int, analysis_type: AnalysisType = "mock") -> str:
+    filename = "mock-v2.json" if analysis_type == "mock" else "openrouter-v1.json"
+    return f"jobs/{job_id}/analysis/{stage_revision}/{filename}"

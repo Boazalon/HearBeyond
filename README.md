@@ -2,7 +2,7 @@
 
 *Listen deeper. Understand better.*
 
-HearBeyond is a Python backend for reviewing short therapy-session excerpts. It processes uploaded media with FFmpeg and runs media and transcript-only jobs with deterministic mock providers. It validates citations for grouped findings and suggested follow-up questions, and lets the owner review the cited words and their playback moments.
+HearBeyond is a Python backend for reviewing short therapy-session excerpts. It processes media with FFmpeg, supports Deepgram transcription and OpenRouter analysis, and defaults to deterministic mocks. It validates citations for grouped findings and suggested follow-up questions, and lets the owner review the cited words and their playback moments.
 
 Built for **Assignment 2, Exercise 2 — Therapy Session Explorer**.
 
@@ -12,12 +12,12 @@ Built for **Assignment 2, Exercise 2 — Therapy Session Explorer**.
 | --- | --- |
 | `session-api` | Authenticates two test users, stores inputs, serves owner-scoped job and artifact routes, and runs the RabbitMQ publisher and event consumer. |
 | `media-worker` | Probes full sources or prepared excerpts, produces a clip and mono PCM WAV with FFmpeg, and stores both privately. |
-| `transcription-worker` | Validates the PCM audio and stores a fictional timestamped transcript for speaker-role confirmation. |
-| `analysis-worker` | Reads private transcripts and confirmed roles, validates structured mock candidates against client turns, and stores the supported items and rejection reasons. |
+| `transcription-worker` | Validates the PCM audio and stores excerpt-relative turns from the mock or Deepgram for speaker-role confirmation. |
+| `analysis-worker` | Reads private transcripts and confirmed roles, validates candidates from the mock or OpenRouter against client turns, and stores the supported items and rejection reasons. |
 | `rabbitmq` | Provides authenticated AMQP on the private Compose network. |
 | `seaweedfs` | Provides authenticated S3 and initializes the private `therapy-sessions` bucket. |
 
-The four application images share a Python base and lockfile. Compose publishes the API and S3 gateway on IPv4 loopback. RabbitMQ and the workers have only the private backend network. Named volumes hold RabbitMQ, SeaweedFS, and the API database at `/data/jobs.sqlite3`. See the [architecture decisions](docs/adr/) and [development log](docs/development-log.md) for scope and verification status.
+The four application images share a Python base and lockfile. Compose publishes the API and S3 gateway on IPv4 loopback through a bridge with outbound masquerading disabled. The default stack connects the workers and RabbitMQ to the internal backend network. Each provider override attaches just its worker to a separate egress network. Named volumes hold RabbitMQ, SeaweedFS, and the API database at `/data/jobs.sqlite3`. [Architecture decisions](docs/adr/) · [Development log](docs/development-log.md)
 
 The job store commits stage changes and outgoing commands together. Workers conditionally store private artifacts by job and stage revision, confirm the completion event, and then acknowledge the command. Media processing writes a completion manifest after both output objects are stored. Replays reuse completed artifacts under an at-least-once delivery model.
 
@@ -46,6 +46,19 @@ Compose waits for the RabbitMQ and SeaweedFS health checks before starting the a
 
 If the API's messaging thread exits unexpectedly, `GET /health` returns HTTP 503. Restart `session-api` to resume message processing in that case. A temporary broker outage leaves the thread alive and sets `broker_ready: false` while it retries.
 
+## Provider configuration
+
+The base Compose file starts both workers in `mock` mode. These provider overrides are for a separately approved run.
+
+| Compose override | Worker setting | Credential | Model and settings |
+| --- | --- | --- | --- |
+| `compose.deepgram.yaml` | `TRANSCRIPTION_PROVIDER=deepgram` | `DEEPGRAM_API_KEY` | Nova-3, batch diarization v2, utterances, smart formatting and model-improvement opt-out |
+| `compose.openrouter.yaml` | `ANALYSIS_PROVIDER=openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` defaults to `openai/gpt-4o-mini`, and `OPENROUTER_ENDPOINT` to `azure` |
+
+Each override requires the same `PROVIDER_EXPERIMENT_ID` and `PROVIDER_EXPERIMENT_MAX_CALLS` for an experiment using both workers. The limit is fixed at the first reservation and shared across jobs and providers in the project's SeaweedFS bucket. The accepted range is 1–100. A short pilot uses two calls for one media job. Each stage revision also has its own single-call reservation. Provider timeouts, rate limits, rejected requests and malformed responses terminate the stage with a safe code. Storage retries reuse the in-memory output, and a redelivered command reuses a committed artifact.
+
+Deepgram receives only the derived WAV. OpenRouter and the selected upstream receive turn IDs, assigned roles and transcript text. The request requires structured JSON and a zero-retention route with provider data collection denied. The assignment's course balance and the selected route's eligibility must be checked before an approved run. Keep credentials in a local untracked environment file. [Approved experiment procedure and privacy settings](docs/requestly.md#run-a-later-approved-provider-experiment) · [Provider decision](docs/adr/003-transcript-and-analysis-identity.md#m42-provider-integration)
+
 ## Recover and restart
 
 Use `docker compose stop analysis-worker` to leave the API, media processing, and transcription running. The owner can retrieve the transcript, confirm roles, and see the same job wait at `analysis/waiting`. Use `docker compose start analysis-worker`, then retrieve the result with the original job ID.
@@ -64,19 +77,17 @@ Open `/docs` for OpenAPI. The `/jobs` routes use HTTP Basic and return only the 
 | `GET /jobs/{job_id}/transcript` | Reads the private transcript as soon as the job records it. |
 | `GET /jobs/{job_id}/playback` | Resolves a stored turn using `?turn_id=...`, or returns the whole clip or the YouTube excerpt start without a turn ID. |
 | `PUT /jobs/{job_id}/roles` | Confirms client and therapist labels and queues analysis. Repeating the same mapping returns the current state. |
-| `GET /jobs/{job_id}/result` | Reads the private result and resolves validated mock-v2 citations to stored quotes, speaker labels, times, and owner-only playback paths. |
+| `GET /jobs/{job_id}/result` | Reads the private result and resolves validated citations to stored quotes, speaker labels, times, and owner-only playback paths. |
 
 An intake response returns one outcome per item, with `202` if any item was accepted. A job ID is assigned only after the input is stored in S3 and the SQLite transaction commits. The source URL and original offset stay separate from excerpt-relative turn timestamps. Artifact reads return `409` while an own artifact is pending. Missing jobs and another owner's jobs both return `404`.
 
-For media, attach the whole source with `full_media` or attach only the excerpt with `precut_media`. The worker selects the interval only for full sources. FFprobe verifies that the requested interval is covered by the selected audio and video tracks and checks the rendered outputs before storage. A boundary failure is reported as `invalid_media_boundaries`. The worker produces H.264/AAC MP4 for video or WAV for audio-only inputs, plus mono 16 kHz, 16-bit PCM WAV for transcription. The mock transcript is available at `role_confirmation/waiting`. Its speaker labels are `speaker-0` and `speaker-1` and its fictional text is deterministic. The Deepgram adapter is exercised through mocked HTTP. The Compose worker uses the offline mock.
+For media, attach the whole source with `full_media` or attach only the excerpt with `precut_media`. The worker selects the interval only for full sources. FFprobe verifies that the requested interval is covered by the selected audio and video tracks and checks the rendered outputs before storage. A boundary failure is reported as `invalid_media_boundaries`. The worker produces H.264/AAC MP4 for video or WAV for audio-only inputs, plus mono 16 kHz, 16-bit PCM WAV for transcription. The transcript is available at `role_confirmation/waiting`. Mock text and speaker labels are deterministic. Deepgram transcripts include `provenance` with the requested model and settings.
 
-For a transcript, include known roles to queue analysis immediately, or omit them and use `PUT /jobs/{job_id}/roles` later. New results report `schema_version: 2`, `candidate_schema_version: 1`, `analysis_type: mock`, `analyzer_version: mock-v2`, and `validator_version: evidence-v1`. The result groups topic mentions in transcript order and retains changes in feeling, including mixed or unclear readings. It includes up to three supported candidate questions and rejection codes for unsupported items. A result with no surviving items reports `insufficient_evidence`. Existing mock-v1 results retain their original shape.
+For a transcript, include known roles to queue analysis immediately, or omit them and use `PUT /jobs/{job_id}/roles` later. Results report `schema_version: 2`, `candidate_schema_version: 1` and `validator_version: evidence-v1`. OpenRouter results also include `provenance` with the configured model, upstream and prompt version. The result groups topic mentions in transcript order and retains changes in feeling, including mixed or unclear readings. It includes up to three supported candidate questions and rejection codes for unsupported items. A result with no surviving items reports `insufficient_evidence`. Existing mock-v1 results retain their original shape.
 
 The API resolves each accepted turn ID to its exact stored quote, speaker label, and excerpt-relative times. Each entry includes a relative `playback_path` for the existing authenticated playback endpoint. That endpoint generates the destination when requested. The mock uses keyword rules. Citation validation verifies provenance and speaker attribution, while the therapist evaluates the meaning and any clinical decisions. [Analysis decision](docs/adr/003-transcript-and-analysis-identity.md#m41-structured-candidates-and-evidence)
 
 Uploaded transcripts need at least two distinct speaker labels. For media, a worker result with one speaker remains available to the owner while the job reports `transcription/failed` with `insufficient_speakers`. Role confirmation accepts a JSON body up to 4 KiB and returns HTTP 413 when it exceeds that limit.
-
-Each transcription or analysis revision reserves one provider invocation before calling the provider. Output writes retry using the response already in memory. If a redelivery finds a spent reservation with no stored result, the job reports `provider_call_budget_exhausted`. This avoids automatically repeating a provider request with an uncertain outcome. Compose still uses mocks. [Provider budget decision](docs/adr/003-transcript-and-analysis-identity.md#m33-durable-provider-call-budget)
 
 Playback resolves timestamps from the stored transcript. YouTube offsets are added to the turn times, and the link starts on a whole second. Private S3 clips use excerpt-relative media fragments and support seek requests with HTTP byte ranges. The API authorizes the owner before signing, and an issued URL is a bearer credential until expiry. Keep it out of recording and logs. [Playback walkthrough](docs/requestly.md#resolve-playback)
 

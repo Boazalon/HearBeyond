@@ -17,7 +17,7 @@ from services.session_api.contracts import (
     InputModel,
     SessionSource,
     SpeakerRoles,
-    Transcript,
+    StoredTranscript,
     TurnId,
 )
 from services.session_api.job_store import InvalidTransition, Job, Status
@@ -156,17 +156,17 @@ def _private_artifact(request: Request, job_id: UUID, key: str | None) -> dict:
     return _storage(request).get_json(key)
 
 
-def _transcript(request: Request, job: Job) -> Transcript:
+def _transcript(request: Request, job: Job) -> StoredTranscript:
     try:
-        return Transcript.model_validate(
+        return StoredTranscript.model_validate(
             _private_artifact(request, job.job_id, job.artifacts.transcript)
         )
     except ValidationError:
         raise StorageUnavailable("Stored transcript is unavailable") from None
 
 
-@router.get("/{job_id}/transcript")
-def get_transcript(job_id: UUID, request: Request, owner: Owner) -> Transcript:
+@router.get("/{job_id}/transcript", response_model_exclude_none=True)
+def get_transcript(job_id: UUID, request: Request, owner: Owner) -> StoredTranscript:
     job = request.app.state.jobs.get_job(job_id, owner_id=owner)
     return _transcript(request, job)
 
@@ -298,7 +298,10 @@ def _confirm_roles(job_id: UUID, request: Request, owner: str, roles: SpeakerRol
 def get_result(job_id: UUID, request: Request, owner: Owner) -> dict:
     job = request.app.state.jobs.get_job(job_id, owner_id=owner)
     stored = _private_artifact(request, job_id, job.artifacts.analysis)
-    if job.artifacts.analysis != result_key(job_id, job.stage_revision):
+    if job.artifacts.analysis not in {
+        result_key(job_id, job.stage_revision),
+        result_key(job_id, job.stage_revision, "openrouter"),
+    }:
         return stored
 
     try:
@@ -331,4 +334,4 @@ def get_result(job_id: UUID, request: Request, owner: Owner) -> dict:
         }
         if evidence.keys() != citations:
             raise StorageUnavailable("Stored analysis evidence is unavailable")
-    return {**result.model_dump(mode="json"), "evidence": evidence}
+    return {**result.model_dump(mode="json", exclude_none=True), "evidence": evidence}

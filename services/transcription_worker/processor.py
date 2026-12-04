@@ -7,8 +7,8 @@ from pydantic import ValidationError
 
 from services.media_format import MAX_PCM_BYTES, PCM_CHANNELS, PCM_RATE, PCM_SAMPLE_BYTES
 from services.messaging import FailureReason, WorkerCommand
-from services.provider_artifact import ensure_provider_artifact
-from services.session_api.contracts import Transcript
+from services.provider_artifact import ExperimentBudget, ensure_provider_artifact
+from services.session_api.contracts import StoredTranscript, Transcript
 from services.session_api.storage import (
     MAX_ARTIFACT_JSON,
     ArtifactMissing,
@@ -50,9 +50,16 @@ class InsufficientSpeakers(InvalidWorkInput):
 
 
 class TranscriptionProcessor:
-    def __init__(self, storage: ArtifactStore, provider: TranscriptionProvider):
+    def __init__(
+        self,
+        storage: ArtifactStore,
+        provider: TranscriptionProvider,
+        *,
+        experiment: ExperimentBudget | None = None,
+    ):
         self.storage = storage
         self.provider = provider
+        self.experiment = experiment
 
     def process(self, command: WorkerCommand) -> dict[str, str]:
         prefix = f"jobs/{command.job_id}/transcription/{command.stage_revision}"
@@ -64,6 +71,7 @@ class TranscriptionProcessor:
             key,
             self._read_transcript,
             lambda reserve: self._transcribe(source, reserve),
+            experiment=self.experiment,
         )
         if not transcript.has_distinct_speakers():
             raise InsufficientSpeakers(key)
@@ -71,7 +79,7 @@ class TranscriptionProcessor:
 
     def _read_transcript(self, key: str) -> Transcript:
         try:
-            return Transcript.model_validate(self.storage.get_json(key))
+            return StoredTranscript.model_validate(self.storage.get_json(key))
         except (InvalidArtifact, ValidationError):
             raise InvalidWorkInput("Stored transcript is invalid") from None
 
@@ -86,7 +94,7 @@ class TranscriptionProcessor:
                 body = self.provider.transcribe(path, duration).model_dump_json().encode()
                 if len(body) > MAX_ARTIFACT_JSON:
                     raise InvalidWorkInput("Normalized transcript is too large")
-                transcript = Transcript.model_validate_json(body)
+                transcript = StoredTranscript.model_validate_json(body)
                 if any(turn.end_seconds > duration for turn in transcript.turns):
                     raise InvalidWorkInput("Transcript timestamps exceed the audio duration")
         except (ArtifactMissing, InvalidArtifact, ValidationError):

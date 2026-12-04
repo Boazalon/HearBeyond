@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 from typing import Annotated, Protocol
 
@@ -6,9 +5,13 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from services.messaging import Duration, Seconds
-from services.session_api.contracts import Transcript, Turn
-from services.session_api.storage import MAX_ARTIFACT_JSON
-from services.worker_runtime import InvalidWorkInput, TransientWorkError
+from services.provider_http import InvalidProviderResponse, read_provider_json, safe_provider_errors
+from services.session_api.contracts import (
+    StoredTranscript,
+    Transcript,
+    TranscriptionProvenance,
+    Turn,
+)
 
 
 class TranscriptionProvider(Protocol):
@@ -53,26 +56,29 @@ END_ROUNDING_TOLERANCE = 0.05
 
 
 class DeepgramTranscription:
-    """Pre-recorded adapter. The worker entry point uses the offline mock."""
+    """Convert pre-recorded Deepgram utterances to the stored transcript contract."""
+
+    provenance = TranscriptionProvenance(
+        provider="deepgram",
+        model="nova-3",
+        diarize_model="v2",
+        utterances=True,
+        smart_format=True,
+        mip_opt_out=True,
+    )
 
     def __init__(self, client: httpx.Client, api_key: str):
         self.client = client
         self.api_key = api_key
 
-    def transcribe(self, audio: Path, duration: float) -> Transcript:
-        try:
+    def transcribe(self, audio: Path, duration: float) -> StoredTranscript:
+        with safe_provider_errors():
             with (
                 audio.open("rb") as source,
                 self.client.stream(
                     "POST",
                     "https://api.deepgram.com/v1/listen",
-                    params={
-                        "model": "nova-3",
-                        "diarize_model": "v2",
-                        "utterances": "true",
-                        "smart_format": "true",
-                        "mip_opt_out": "true",
-                    },
+                    params=self.provenance.model_dump(exclude={"provider"}),
                     headers={
                         "Authorization": f"Token {self.api_key}",
                         "Content-Type": "audio/wav",
@@ -83,26 +89,15 @@ class DeepgramTranscription:
                     follow_redirects=False,
                 ) as response,
             ):
-                if response.status_code in {408, 429} or response.status_code >= 500:
-                    raise TransientWorkError("Transcription provider is temporarily unavailable")
-                if not response.is_success:
-                    raise InvalidWorkInput("Transcription provider rejected the request")
-                body = bytearray()
-                for chunk in response.iter_bytes(chunk_size=64 * 1024):
-                    if len(body) + len(chunk) > MAX_ARTIFACT_JSON:
-                        raise InvalidWorkInput("Transcription provider response is too large")
-                    body.extend(chunk)
-        except httpx.TransportError:
-            raise TransientWorkError("Transcription provider connection failed") from None
-        except httpx.DecodingError:
-            raise InvalidWorkInput("Transcription provider response is invalid") from None
+                body = read_provider_json(response)
 
         try:
-            utterances = UTTERANCES.validate_python(json.loads(body)["results"]["utterances"])
+            utterances = UTTERANCES.validate_python(body["results"]["utterances"])
             utterances.sort(key=lambda utterance: utterance.start)
             if any(utterance.end > duration + END_ROUNDING_TOLERANCE for utterance in utterances):
                 raise ValueError("Timestamp exceeds the audio duration")
-            return Transcript(
+            return StoredTranscript(
+                provenance=self.provenance,
                 turns=[
                     Turn(
                         id=f"turn-{index:04d}",
@@ -112,7 +107,9 @@ class DeepgramTranscription:
                         end_seconds=min(utterance.end, duration),
                     )
                     for index, utterance in enumerate(utterances, 1)
-                ]
+                ],
             )
         except (ValueError, TypeError, KeyError, RecursionError):
-            raise InvalidWorkInput("Transcription provider returned invalid utterances") from None
+            raise InvalidProviderResponse(
+                "Transcription provider returned invalid utterances"
+            ) from None

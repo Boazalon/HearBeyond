@@ -17,9 +17,10 @@ import services.media_worker.processor as media
 from services.broker import Queues
 from services.media_worker.processor import InvalidMediaBoundaries, MediaProcessor
 from services.messaging import Stage, WorkerCommand, WorkerEvent
-from services.provider_artifact import ProviderCallBudgetExhausted
+from services.provider_artifact import ExperimentBudget, ProviderCallBudgetExhausted
+from services.provider_http import ProviderRateLimited, ProviderUnavailable
 from services.session_api.storage import ArtifactStore, StorageUnavailable
-from services.transcription_worker.processor import TranscriptionProcessor
+from services.transcription_worker.processor import InsufficientSpeakers, TranscriptionProcessor
 from services.transcription_worker.provider import DeepgramTranscription, MockTranscription
 from services.worker_runtime import (
     InvalidWorkInput,
@@ -534,17 +535,61 @@ def test_deepgram_prerecorded_diarization_with_mock_http(tmp_path):
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         result = DeepgramTranscription(client, "placeholder").transcribe(audio, 3.0)
+    assert result.provenance.model_dump() == {
+        "provider": "deepgram",
+        "model": "nova-3",
+        "diarize_model": "v2",
+        "utterances": True,
+        "smart_format": True,
+        "mip_opt_out": True,
+    }
     assert [(t.id, t.speaker, t.text, t.start_seconds, t.end_seconds) for t in result.turns] == [
         ("turn-0001", "speaker-0", "First exchange.", 0.2, 0.7),
         ("turn-0002", "speaker-3", "Second exchange.", 1.1, 3.0),
     ]
 
 
+def test_deepgram_worker_persists_single_speaker_and_replays_without_http():
+    command = transcription_case()
+    fake = MemoryS3()
+    fake.objects[command.artifacts.audio] = samples_wav()
+    storage = ArtifactStore(fake, "fixtures")
+    respond = Mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "results": {
+                    "utterances": [
+                        {"speaker": 2, "start": 0.1, "end": 1.0, "transcript": "Fictional line."}
+                    ]
+                }
+            },
+        )
+    )
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        processor = TranscriptionProcessor(
+            storage,
+            DeepgramTranscription(client, "fixture"),
+            experiment=ExperimentBudget("fictional-deepgram", 1),
+        )
+        with pytest.raises(InsufficientSpeakers) as first:
+            processor.process(command)
+    restarted = TranscriptionProcessor(ArtifactStore(fake, "fixtures"), MockTranscription())
+    replay = command.model_copy(update={"message_id": uuid4()})
+    with pytest.raises(InsufficientSpeakers) as duplicate:
+        restarted.process(replay)
+    assert first.value.artifacts == duplicate.value.artifacts
+    stored = storage.get_json(first.value.artifacts["transcript"])
+    assert stored["turns"][0]["speaker"] == "speaker-2"
+    assert stored["provenance"]["provider"] == "deepgram"
+    respond.assert_called_once()
+
+
 @pytest.mark.parametrize(
     ("status", "utterance", "error"),
     [
-        (429, {}, TransientWorkError),
-        (503, {}, TransientWorkError),
+        (429, {}, ProviderRateLimited),
+        (503, {}, ProviderUnavailable),
         (400, {}, InvalidWorkInput),
         (200, {"speaker": True, "start": 0, "end": 1, "transcript": "Fiction"}, InvalidWorkInput),
         (200, {"speaker": 1, "start": 0, "end": 4, "transcript": "Fiction"}, InvalidWorkInput),

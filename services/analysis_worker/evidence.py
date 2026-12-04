@@ -9,6 +9,7 @@ from services.analysis_worker.contracts import (
     FindingCandidate,
     FollowUp,
     Observation,
+    OpenRouterProvenance,
     QuestionCandidate,
     RejectedItem,
     Topic,
@@ -57,8 +58,14 @@ def _validate_items[Candidate: (FindingCandidate, QuestionCandidate)](
     return accepted, rejected
 
 
-def validate_analysis(raw: object, transcript: Transcript, roles: SpeakerRoles) -> AnalysisResult:
-    """Apply the same evidence boundary to any structured mock response."""
+def validate_analysis(
+    raw: object,
+    transcript: Transcript,
+    roles: SpeakerRoles,
+    *,
+    provenance: OpenRouterProvenance | None = None,
+) -> AnalysisResult:
+    """Apply the evidence rules to every structured response."""
     # Validate the envelope first, then each item independently.
     response = CandidateResponse[object, object].model_validate(raw)
     speakers = {turn.id: turn.speaker for turn in transcript.turns}
@@ -108,8 +115,9 @@ def validate_analysis(raw: object, transcript: Transcript, roles: SpeakerRoles) 
     return AnalysisResult(
         schema_version=2,
         candidate_schema_version=response.schema_version,
-        analysis_type="mock",
-        analyzer_version="mock-v2",
+        analysis_type="mock" if provenance is None else "openrouter",
+        analyzer_version="mock-v2" if provenance is None else "openrouter-v1",
+        provenance=provenance,
         validator_version="evidence-v1",
         evidence_status="supported" if grouped or follow_ups else "insufficient_evidence",
         topics=[

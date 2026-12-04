@@ -175,3 +175,35 @@ RUN_M32_RUNTIME=1 uv run --locked pytest -q -s tests/test_compose_recovery.py
 ```
 
 Wait until all six services are healthy before running the tests. The first test stops and starts the analysis worker. The second completes a job, queues another, and runs `docker compose down` with the queued job still waiting. It starts Compose with `--scale analysis-worker=0` so it can inspect the restored message before any consumer processes it. The probe requeues its read of the message. The test then starts all services and verifies that the queued job finishes. Both tests create synthetic jobs in the test volumes. [M3.2 verification](evidence/m3.2/checks.md)
+
+## Run a later approved provider experiment
+
+1. Obtain explicit approval for the specific input, providers and call count before enabling either override. Start with one short, consented fictional role-play clip with two speakers. Obtain the required permissions before submitting any course excerpt, including permission to send its audio and transcript to the selected services. Confirm the Deepgram free account has enough quota and that the Model Improvement Program opt-out is available on the selected plan. Stop and contact the course instructor if a service requires a payment card or the course balance is low. [Deepgram data handling](https://developers.deepgram.com/trust-security/your-data)
+2. Check the course OpenRouter balance immediately before the run and privately record the time and rounded balance. Confirm the model's current prices, its JSON Schema support, and an eligible Azure route under the course account. Turn off OpenRouter input/output logging and data sharing. Check that Safety Retention and organization-enforced plugins are disabled. A provider may still process the input and record usage metadata. These settings do not grant permission to share a real transcript. [Course API portal](https://ai-course.david-kalmanson.workers.dev/student) · [Model catalog](https://openrouter.ai/models) · [OpenRouter data collection](https://openrouter.ai/docs/guides/privacy/data-collection) · [Retention controls](https://openrouter.ai/docs/guides/features/zdr)
+3. Use an unused Compose project name and two unused loopback ports. In its untracked `.env`, use the settings below with the usual broker, storage, and two Requestly users. Enter credentials locally with the file readable only by you. Use the separate Deepgram free-account key and the course OpenRouter key. Keep the course key out of IDE tools, coding assistants, video, and any shared output. An experiment ID stays bound to its initial call limit and bucket across restarts. Use two total calls for the media pilot, or one call with the OpenRouter override alone for a timestamped transcript pilot.
+
+   ```dotenv
+   COMPOSE_FILE=compose.yaml:compose.deepgram.yaml:compose.openrouter.yaml
+   COMPOSE_PROJECT_NAME=hearbeyond-approved-pilot
+   SESSION_API_PORT=18240
+   S3_PORT=18340
+   PROVIDER_EXPERIMENT_ID=approved-pilot-01
+   PROVIDER_EXPERIMENT_MAX_CALLS=2
+   OPENROUTER_MODEL=openai/gpt-4o-mini
+   OPENROUTER_ENDPOINT=azure
+   DEEPGRAM_API_KEY=
+   OPENROUTER_API_KEY=
+   ```
+
+4. Verify local startup and stop the analysis worker. Health checks use RabbitMQ and S3. Quiet configuration validation keeps interpolated credentials out of the terminal.
+
+   ```sh
+   docker compose config --quiet
+   docker compose up --build -d
+   docker compose ps
+   docker compose stop analysis-worker
+   ```
+
+5. Point Requestly at the pilot API port. Submit exactly one `precut_media` job under test user 1 using the [multipart template](#exercise-both-media-paths) with the approved file, source reference and duration. Watch that ID for `role_confirmation/waiting` and read `GET /jobs/<id>/transcript`. Inspect its Deepgram provenance and identify speakers from the authorized clip before confirming roles. If the state is `transcription/failed`, record the safe failure code and stop the pilot. A one-speaker transcript remains available for that owner.
+6. Confirm roles in Requestly and record independent readings before opening model output. Run `docker compose start analysis-worker` and query the original ID until terminal. Read `GET /jobs/<id>/result` for OpenRouter provenance, supported findings and questions, and any rejections. Resolve one citation through its owner-only playback path. Keep the transcript, quote and clip link out of shared development evidence. Use synthetic fixtures for public examples and log scans. For the transcript-only pilot, use the [transcript template](#submit-a-fictional-transcript) with the approved fictional turns and their known roles, then check the same analysis endpoints.
+7. Stop both provider workers at the end of the pilot with `docker compose stop transcription-worker analysis-worker`. Check the course OpenRouter balance again in the same portal. Record the before/after change, elapsed time, sanitized job outcome, expected and observed call counts, and whether the Azure route worked. Check Deepgram usage and opt-out status in its console. Any repeat requires a decision on scope, cost and data permission. A timeout or an interrupted write can leave a reserved call with an unknown remote outcome. [Course API portal](https://ai-course.david-kalmanson.workers.dev/student)

@@ -104,6 +104,19 @@ class Transcript(InputModel):
         return any(turn.speaker != first for turn in self.turns[1:])
 
 
+class TranscriptionProvenance(InputModel):
+    provider: Literal["deepgram"]
+    model: Literal["nova-3"]
+    diarize_model: Literal["v2"]
+    utterances: Literal[True]
+    smart_format: Literal[True]
+    mip_opt_out: Literal[True]
+
+
+class StoredTranscript(Transcript):
+    provenance: TranscriptionProvenance | None = None
+
+
 class SessionInput(SessionSource):
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 

@@ -8,7 +8,9 @@ from base64 import b64encode
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
+from textwrap import dedent
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -25,6 +27,26 @@ pytestmark = [
 ]
 SERVICES = {"session-api", *WORKERS, "rabbitmq", "seaweedfs"}
 PENDING_PROBE = Path(__file__).with_name("fixtures") / "m32_pending_analysis.py"
+EXPERIMENT_PROBE = dedent("""
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    from services.provider_artifact import ExperimentBudget, ExperimentCallBudgetExhausted
+    from services.session_api.storage import ArtifactStore
+
+    storage = ArtifactStore.configured()
+    budget = ExperimentBudget(sys.argv[1], 2)
+
+    def reserve(_):
+        try:
+            budget.reserve(storage)
+        except ExperimentCallBudgetExhausted:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        print(sum(pool.map(reserve, range(8))))
+    """)
 
 
 @pytest.fixture
@@ -211,6 +233,14 @@ def test_compose_restart_preserves_completed_job_and_pending_message(stack):
     completed = queue_media(api)
     finished(api, completed)
     before = artifact_fingerprints(api, storage, s3_host, completed)
+    experiment = f"fictional-m42-{uuid4().hex}"
+    assert (
+        compose(
+            "exec", "-T", "analysis-worker", "python", "-", experiment, input_text=EXPERIMENT_PROBE
+        )
+        == "2"
+    )
+    print("SeaweedFS experiment budget granted exactly 2 of 8 concurrent reservations")
     change("stop", "analysis-worker")
     try:
         pending = queue_media(api)
@@ -221,6 +251,19 @@ def test_compose_restart_preserves_completed_job_and_pending_message(stack):
         change("up", "-d", "--scale", "analysis-worker=0", "--wait", "--wait-timeout", "90")
         assert api.get("/health").json()["broker_ready"]
         assert waiting_command(api, pending) == queued
+        assert (
+            compose(
+                "exec",
+                "-T",
+                "transcription-worker",
+                "python",
+                "-",
+                experiment,
+                input_text=EXPERIMENT_PROBE,
+            )
+            == "0"
+        )
+        print("Transcription worker granted 0 additional experiment reservations after restart")
         print("Same SQLite waiting state and confirmed AMQP command after recreating the broker")
         assert artifact_fingerprints(api, storage, s3_host, completed) == before
         print("Same completed job, transcript, result and WAV response hashes after restart")

@@ -35,6 +35,12 @@ class FailureReason(StrEnum):
     RETRY_EXHAUSTED = "retry_exhausted"
     INSUFFICIENT_SPEAKERS = "insufficient_speakers"
     PROVIDER_CALL_BUDGET_EXHAUSTED = "provider_call_budget_exhausted"
+    EXPERIMENT_CALL_BUDGET_EXHAUSTED = "experiment_call_budget_exhausted"
+    PROVIDER_CONFIGURATION_INVALID = "provider_configuration_invalid"
+    PROVIDER_RATE_LIMITED = "provider_rate_limited"
+    PROVIDER_UNAVAILABLE = "provider_unavailable"
+    PROVIDER_REQUEST_REJECTED = "provider_request_rejected"
+    INVALID_PROVIDER_RESPONSE = "invalid_provider_response"
 
 
 WorkerStage = Literal[Stage.MEDIA, Stage.TRANSCRIPTION, Stage.ANALYSIS]

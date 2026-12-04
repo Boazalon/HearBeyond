@@ -1,0 +1,11 @@
+services:
+  transcription-worker:
+    environment:
+      TRANSCRIPTION_PROVIDER: deepgram
+      DEEPGRAM_API_KEY: "${DEEPGRAM_API_KEY:?Set DEEPGRAM_API_KEY}"
+      PROVIDER_EXPERIMENT_ID: "${PROVIDER_EXPERIMENT_ID:?Set PROVIDER_EXPERIMENT_ID}"
+      PROVIDER_EXPERIMENT_MAX_CALLS: "${PROVIDER_EXPERIMENT_MAX_CALLS:?Set PROVIDER_EXPERIMENT_MAX_CALLS}"
+    networks: [deepgram-egress]
+
+networks:
+  deepgram-egress:

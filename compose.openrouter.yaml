@@ -1,0 +1,13 @@
+services:
+  analysis-worker:
+    environment:
+      ANALYSIS_PROVIDER: openrouter
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY}"
+      OPENROUTER_MODEL: "${OPENROUTER_MODEL:-openai/gpt-4o-mini}"
+      OPENROUTER_ENDPOINT: "${OPENROUTER_ENDPOINT:-azure}"
+      PROVIDER_EXPERIMENT_ID: "${PROVIDER_EXPERIMENT_ID:?Set PROVIDER_EXPERIMENT_ID}"
+      PROVIDER_EXPERIMENT_MAX_CALLS: "${PROVIDER_EXPERIMENT_MAX_CALLS:?Set PROVIDER_EXPERIMENT_MAX_CALLS}"
+    networks: [openrouter-egress]
+
+networks:
+  openrouter-egress:

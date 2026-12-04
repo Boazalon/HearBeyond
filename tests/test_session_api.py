@@ -13,7 +13,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 from httpx import ASGITransport, AsyncClient
 
-from services.analysis_worker.contracts import result_key
+from services.analysis_worker.contracts import OpenRouterProvenance, result_key
 from services.analysis_worker.evidence import validate_analysis
 from services.messaging import WorkerEvent
 from services.session_api.api import MAX_ROLE_BODY
@@ -373,13 +373,23 @@ def test_events_make_artifacts_available_and_roles_are_idempotent(api):
     assert request("GET", path + "/result", auth=OTHER).status_code == 404
 
 
-def test_failed_media_transcription_keeps_private_transcript_access(api):
+@pytest.mark.parametrize("provider", ["legacy", "deepgram"])
+def test_failed_media_transcription_keeps_private_transcript_access(api, provider):
     request, store, fake = api
     job = store.create_media_job("user-1", "Synthetic audio", "fixtures/source.wav")
     path = f"/jobs/{job.job_id}"
     prefix = f"jobs/{job.job_id}"
     transcript_key = f"{prefix}/transcription/2/transcript.json"
     single_speaker = {"turns": TRANSCRIPT["turns"][:1]}
+    if provider == "deepgram":
+        single_speaker["provenance"] = {
+            "provider": "deepgram",
+            "model": "nova-3",
+            "diarize_model": "v2",
+            "utterances": True,
+            "smart_format": True,
+            "mip_opt_out": True,
+        }
     fake.objects[transcript_key] = json.dumps(single_speaker).encode()
     messaging, channel = Orchestrator(store, None), Mock()
     for delivery, kwargs in enumerate(
@@ -425,7 +435,7 @@ def test_failed_media_transcription_keeps_private_transcript_access(api):
     assert len(store.pending_commands()) == 2
 
 
-@pytest.mark.parametrize("version", ["mock-v1", "mock-v2"])
+@pytest.mark.parametrize("version", ["mock-v1", "mock-v2", "openrouter-v1"])
 def test_results_keep_legacy_payload_or_resolve_private_evidence(api, version):
     request, store, fake = api
     reply = request("POST", "/jobs", json=transcript_session(roles=ROLES))
@@ -439,6 +449,11 @@ def test_results_keep_legacy_payload_or_resolve_private_evidence(api, version):
             "follow_up_questions": [],
         }
     else:
+        provenance = None
+        if version == "openrouter-v1":
+            provenance = OpenRouterProvenance(
+                model="openai/gpt-4o-mini", endpoint="openai", prompt_version="therapy-evidence-v1"
+            )
         artifact = validate_analysis(
             {
                 "schema_version": 1,
@@ -455,7 +470,8 @@ def test_results_keep_legacy_payload_or_resolve_private_evidence(api, version):
             },
             Transcript.model_validate(TRANSCRIPT),
             SpeakerRoles.model_validate(ROLES),
-        ).model_dump(mode="json")
+            provenance=provenance,
+        ).model_dump(mode="json", exclude_none=True)
     fake.objects[key] = json.dumps(artifact).encode()
     store.apply_worker_event(
         WorkerEvent(
