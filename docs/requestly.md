@@ -130,3 +130,40 @@ docker compose up -d --no-build --no-deps --wait session-api
 ```
 
 Set `PLAYBACK_BROWSER` to your installed Chrome executable. The host HTTP test checks the signed GET, two byte ranges, an unsigned denial and a new request after expiry. The optional browser test uses a temporary profile and a local page that keeps the links in memory. [M3.1 verification](evidence/m3.1/checks.md)
+
+## Demonstrate worker recovery and persistence
+
+For a mock rehearsal, use the [synthetic WAV and multipart manifest](#exercise-both-media-paths) under test user 1. Use the base URL for your project, including its assigned API port. Keep the recording scoped to the fields and responses below.
+
+```sh
+docker compose up --build -d
+docker compose ps
+docker compose stop analysis-worker
+docker compose ps --all
+```
+
+1. Submit one new media job with `POST /jobs` and retain the ID from the `202` response. Poll `GET /jobs/<id>` until `role_confirmation/waiting`. Show `GET /jobs/<id>/transcript` returning `200` while the analysis worker is stopped.
+2. Confirm roles using `PUT /jobs/<id>/roles` with `{"therapist":"speaker-0","client":"speaker-1"}` for the mock transcript. Verify `GET /jobs/<id>` reports `analysis/waiting`, sets `stage_queued_at`, and has `stage_started_at: null`. Before viewing the result in the official run, give your own reading of two client exchanges, including one open to misinterpretation.
+3. Run `docker compose start analysis-worker`. Poll the original ID for `analysis/finished` and show `GET /jobs/<id>/result` returning `200`. Keep the ID and timestamps `stage_queued_at` and `stage_started_at` for comparison with the future New Relic demonstration.
+4. With that same ID, run the normal Compose teardown and startup below. Wait for the healthy services and use user 1 to retrieve the job, transcript, and result by ID.
+
+```sh
+docker compose down
+docker compose up -d
+docker compose ps
+```
+
+5. As user 1, request `GET /jobs/<id>/playback?turn_id=turn-0002` for the synthetic clip. Pause the recording before showing the playback-response body or browser address bar. Open the clip privately, then capture only the player. As user 2, send `GET /jobs/<id>` and `GET /jobs/<id>/playback` and show both `404` responses. The synthetic automated checks are recorded separately from the pending Requestly and course-media recording.
+
+### Run the isolated recovery tests
+
+From a clean checkout, copy `.env.example` to `.env` with `umask 077` and configure temporary broker, S3, and two distinct test-user credentials. Set `COMPOSE_PROJECT_NAME=therapy-m32-verification` or another unused `therapy-m32-*` name. Set `SESSION_API_PORT` and `S3_PORT` to two unused loopback ports other than `8000` and `8333`. Keep the provider keys empty. Use the same environment for every command.
+
+```sh
+docker compose config --quiet
+docker compose up --build -d
+docker compose ps
+RUN_M32_RUNTIME=1 uv run --locked pytest -q -s tests/test_compose_recovery.py
+```
+
+Wait until all six services are healthy before running the tests. The first test stops and starts the analysis worker. The second completes a job, queues another, and runs `docker compose down` with the queued job still waiting. It starts Compose with `--scale analysis-worker=0` so it can inspect the restored message before any consumer processes it. The probe requeues its read of the message. The test then starts all services and verifies that the queued job finishes. Both tests create synthetic jobs in the test volumes. [M3.2 verification](evidence/m3.2/checks.md)

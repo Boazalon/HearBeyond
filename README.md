@@ -1,6 +1,6 @@
 # Therapy Session Explorer
 
-Therapy Session Explorer is a Python backend for reviewing short therapy-session excerpts. The planned workflow connects topics and suggested follow-up questions to the client's words and playback moments. M2.6 processes uploaded media with FFmpeg and runs both media and transcript-only jobs through deterministic mock transcription and analysis as applicable.
+Therapy Session Explorer is a Python backend for reviewing short therapy-session excerpts. It processes uploaded media with FFmpeg and runs media and transcript-only jobs through deterministic mock providers where applicable. The planned analysis workflow connects topics and suggested follow-up questions to the client's words and playback moments.
 
 ## Architecture
 
@@ -38,7 +38,13 @@ curl --fail --silent http://127.0.0.1:8000/health
 docker compose exec -T media-worker ffmpeg -version
 ```
 
-The health endpoint reports `mode: orchestration` and whether the broker loop is connected. The API can accept inputs while RabbitMQ reconnects, provided SQLite and S3 are available. Worker health checks verify access to the broker and storage ports. Use `docker compose stop` to stop the project while keeping its containers and named volumes.
+Compose waits for the RabbitMQ and SeaweedFS health checks before starting the application services. The API initializes the SQLite schema, the messaging clients declare the durable queues, and SeaweedFS initializes the private bucket. The health endpoint reports `mode: orchestration` and whether the broker loop is connected. The API can accept inputs while RabbitMQ reconnects, provided SQLite and S3 are available. Worker health checks verify access to the broker and storage ports.
+
+## Recover and restart
+
+Use `docker compose stop analysis-worker` to leave the API, media processing, and transcription running. The owner can retrieve the transcript, confirm roles, and see the same job wait at `analysis/waiting`. Use `docker compose start analysis-worker`, then retrieve the result with the original job ID.
+
+A normal `docker compose down` followed by `docker compose up -d` recreates the containers and retains the three named volumes. Keep the same Compose project name and local settings, including the two user slots. Retrieve the completed job by ID as its owner and request a fresh time-limited clip link. See the [recovery and persistence walkthrough](docs/requestly.md#demonstrate-worker-recovery-and-persistence) and [M3.2 verification](docs/evidence/m3.2/checks.md).
 
 ## Session API
 
@@ -73,6 +79,8 @@ uv run --locked ruff format --check .
 uv run --locked pytest -q
 ```
 
+A fresh host `uv sync --locked --offline` needs the platform's locked packages in the local uv cache. The M3.2 Mac had an uncached `pydantic-core` wheel. The documented Compose launch succeeded from the clean checkout. [Fresh-checkout evidence](docs/evidence/m3.2/checks.md#fresh-checkout)
+
 Once all six containers report `healthy`, run the live Compose smoke tests.
 
 ```sh
@@ -80,3 +88,5 @@ RUN_COMPOSE_SMOKE=1 uv run --locked pytest -q
 ```
 
 The live suite checks service health, access, FFmpeg isolation, and broker confirms. Add `RUN_M25_RUNTIME=1` with the [isolated Requestly settings](docs/requestly.md#run-the-isolated-live-probe) to verify both transcript paths with the running mock worker. Add `RUN_M26_RUNTIME=1` with the [isolated media settings](docs/requestly.md#run-the-isolated-media-probe) for both synthetic media paths through all four services. The older M2.4 fictional-event probe runs separately against the M2.4 configuration. See the [video checklist](docs/demo-checklist.md) and [evidence guide](docs/evidence/README.md).
+
+The opt-in [M3.2 recovery tests](docs/requestly.md#run-the-isolated-recovery-tests) stop services and perform a normal Compose teardown and startup. Run them from a dedicated `therapy-m32-*` project with its own volumes and loopback ports.

@@ -28,16 +28,18 @@ pytestmark = [
 WORKERS = ("media-worker", "transcription-worker", "analysis-worker")
 
 
-def compose(*args: str, input_text: str | None = None) -> str:
+def compose(
+    *args: str, input_text: str | None = None, timeout: float = 40, include_stderr: bool = False
+) -> str:
     result = subprocess.run(
         ["docker", "compose", *args],
         input=input_text,
         capture_output=True,
         text=True,
-        timeout=40,
+        timeout=timeout,
     )
     assert result.returncode == 0, f"Compose command {args[:4]} exited {result.returncode}"
-    return result.stdout.strip()
+    return (result.stdout + (result.stderr if include_stderr else "")).strip()
 
 
 def test_services_are_healthy_and_published_ports_are_local() -> None:

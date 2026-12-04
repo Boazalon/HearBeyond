@@ -1,0 +1,36 @@
+2026-12-03T22:07:00+00:00 docker compose stop analysis-worker
+2026-12-03T22:07:00+00:00 exit=0
+2026-12-03T22:07:01+00:00 POST /jobs=202 job=74f1fa28-3b81-4d01-a764-bbef1cf5a6e7
+2026-12-03T22:07:02.158025Z job=74f1fa28-3b81-4d01-a764-bbef1cf5a6e7 role_confirmation/waiting r3; transcript GET=200; PUT roles=200
+2026-12-03T22:07:02+00:00 job=74f1fa28-3b81-4d01-a764-bbef1cf5a6e7 analysis/waiting r4; result GET=409; queued=2026-12-03T22:07:02.244287Z
+RabbitMQ ready=1 consumers=0; {"message_id": "d6eb2312-6a20-4a16-9bf1-faf8d060985f", "media_published_at": "2026-12-03T22:07:01.388366+00:00", "transcription_published_at": "2026-12-03T22:07:02.031911+00:00", "analysis_published_at": "2026-12-03T22:07:02.419007+00:00", "delivery_mode": 2}
+2026-12-03T22:07:02+00:00 docker compose start analysis-worker
+2026-12-03T22:07:03+00:00 exit=0
+2026-12-03T22:07:04.125393Z job=74f1fa28-3b81-4d01-a764-bbef1cf5a6e7 analysis/finished r4; started=2026-12-03T22:07:04.018844Z; queue_wait=1.775s; result GET=200 mock-v1
+Log scan: 12 lines; no transcript, secret, or private clip URL markers
+2026-12-03T22:07:04+00:00 POST /jobs=202 job=c65f4ec5-f0b6-4f46-9447-cf1df651334d
+2026-12-03T22:07:05.073978Z job=c65f4ec5-f0b6-4f46-9447-cf1df651334d role_confirmation/waiting r3; transcript GET=200; PUT roles=200
+2026-12-03T22:07:05.435340Z job=c65f4ec5-f0b6-4f46-9447-cf1df651334d analysis/finished r4; started=2026-12-03T22:07:05.330062Z; queue_wait=0.158s; result GET=200 mock-v1
+2026-12-03T22:07:05+00:00 job=c65f4ec5-f0b6-4f46-9447-cf1df651334d owner job/transcript/result/link=200; clip GET=200 Range=206 unsigned=403
+2026-12-03T22:07:05+00:00 docker compose stop analysis-worker
+2026-12-03T22:07:05+00:00 exit=0
+2026-12-03T22:07:05+00:00 POST /jobs=202 job=acf41e58-6ba4-469a-b3df-756c482f7857
+2026-12-03T22:07:06.483490Z job=acf41e58-6ba4-469a-b3df-756c482f7857 role_confirmation/waiting r3; transcript GET=200; PUT roles=200
+2026-12-03T22:07:07+00:00 job=acf41e58-6ba4-469a-b3df-756c482f7857 analysis/waiting r4; result GET=409; queued=2026-12-03T22:07:06.532620Z
+RabbitMQ ready=1 consumers=0; {"message_id": "cdf4db29-93e9-41f6-a4fa-14dea84331aa", "media_published_at": "2026-12-03T22:07:05.946718+00:00", "transcription_published_at": "2026-12-03T22:07:06.374544+00:00", "analysis_published_at": "2026-12-03T22:07:06.742377+00:00", "delivery_mode": 2}
+Log scan: 15 lines; no transcript, secret, or private clip URL markers
+2026-12-03T22:07:07+00:00 docker compose down
+2026-12-03T22:07:10+00:00 exit=0
+2026-12-03T22:07:10+00:00 docker compose up -d --scale analysis-worker=0 --wait --wait-timeout 90
+2026-12-03T22:07:18+00:00 exit=0
+2026-12-03T22:07:19+00:00 job=acf41e58-6ba4-469a-b3df-756c482f7857 analysis/waiting r4; result GET=409; queued=2026-12-03T22:07:06.532620Z
+RabbitMQ ready=1 consumers=0; {"message_id": "cdf4db29-93e9-41f6-a4fa-14dea84331aa", "media_published_at": "2026-12-03T22:07:05.946718+00:00", "transcription_published_at": "2026-12-03T22:07:06.374544+00:00", "analysis_published_at": "2026-12-03T22:07:06.742377+00:00", "delivery_mode": 2}
+Same SQLite waiting state and confirmed AMQP command after recreating the broker
+2026-12-03T22:07:19+00:00 job=c65f4ec5-f0b6-4f46-9447-cf1df651334d owner job/transcript/result/link=200; clip GET=200 Range=206 unsigned=403
+Same completed job, transcript, result and WAV response hashes after restart
+2026-12-03T22:07:19+00:00 job=c65f4ec5-f0b6-4f46-9447-cf1df651334d second user job/transcript/result/link/roles=404; absent from list
+2026-12-03T22:07:19+00:00 docker compose up -d --wait --wait-timeout 90
+2026-12-03T22:07:21+00:00 exit=0
+2026-12-03T22:07:26.221322Z job=acf41e58-6ba4-469a-b3df-756c482f7857 analysis/finished r4; started=2026-12-03T22:07:20.343555Z; queue_wait=13.811s; result GET=200 mock-v1
+Log scan: 236 lines; no transcript, secret, or private clip URL markers
+106 passed, 5 skipped in 35.51s
