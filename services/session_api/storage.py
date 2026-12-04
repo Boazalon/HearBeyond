@@ -3,6 +3,7 @@ import os
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import BinaryIO, Iterator
+from uuid import UUID
 
 import boto3
 from botocore.config import Config
@@ -104,6 +105,13 @@ class ArtifactStore:
     def put_file_if_absent(self, key: str, path: Path, content_type: str) -> bool:
         with path.open("rb") as body:
             return self._put_if_absent(key, body, content_type, os.fstat(body.fileno()).st_size)
+
+    def get_job_json(self, job_id: UUID, key: str | None) -> dict:
+        if key is None:
+            raise ArtifactMissing("Artifact does not exist")
+        if not key.startswith(f"jobs/{job_id}/"):
+            raise InvalidArtifact("Artifact is outside the job namespace")
+        return self.get_json(key)
 
     def _put_if_absent(
         self, key: str, body: BinaryIO | bytes, content_type: str, length: int

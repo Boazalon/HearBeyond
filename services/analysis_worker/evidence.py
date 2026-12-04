@@ -13,13 +13,14 @@ from services.analysis_worker.contracts import (
     QuestionCandidate,
     RejectedItem,
     Topic,
+    normalize_topic,
 )
 from services.session_api.contracts import SpeakerRoles, Transcript
 
 CitationProblem = Literal["missing_evidence", "unknown_turn", "therapist_turn", "non_client_turn"]
 
 
-def _citation_problem(
+def citation_problem(
     ids: list[str], speakers: dict[str, str], roles: SpeakerRoles
 ) -> CitationProblem | None:
     if not ids:
@@ -50,7 +51,7 @@ def _validate_items[Candidate: (FindingCandidate, QuestionCandidate)](
         except ValidationError:
             rejected.append(RejectedItem(item_type=item_type, index=index, reason="malformed_item"))
             continue
-        reason = _citation_problem(candidate.supporting_turn_ids, speakers, roles)
+        reason = citation_problem(candidate.supporting_turn_ids, speakers, roles)
         if reason is None:
             accepted.append((index, candidate))
         else:
@@ -92,7 +93,7 @@ def validate_analysis(
     findings.sort(key=lambda item: min(order[turn_id] for turn_id in item[1].supporting_turn_ids))
     for _, finding in findings:
         topic = " ".join(finding.topic.split())
-        _, observations = grouped.setdefault(topic.casefold(), (topic, []))
+        _, observations = grouped.setdefault(normalize_topic(topic), (topic, []))
         observations.append(
             Observation(
                 feeling=finding.feeling,

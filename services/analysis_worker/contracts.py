@@ -23,8 +23,15 @@ Feeling = Literal[
 ]
 MAX_FINDINGS = 400
 MAX_QUESTIONS = 3
-TopicLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+MAX_TOPIC_LENGTH = 80
+TopicLabel = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TOPIC_LENGTH)
+]
 Suggestion = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+def normalize_topic(label: str) -> str:
+    return " ".join(label.split()).casefold()
 
 
 class CitationCandidate(InputModel):
@@ -123,8 +130,11 @@ class AnalysisResult(InputModel):
         return self
 
 
+LegacyFeeling = Literal["positive", "negative", "mixed", "unclear"]
+
+
 class LegacyObservation(InputModel):
-    feeling: Literal["positive", "negative", "mixed", "unclear"]
+    feeling: LegacyFeeling
     supporting_turn_ids: list[str]
 
 

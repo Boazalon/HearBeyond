@@ -32,6 +32,30 @@ The accepted response has HTTP `202` and an item such as `{"index":0,"status":"a
 
 For the known-roles path, add `"roles": {"therapist":"speaker-1","client":"speaker-2"}` to the original `POST /jobs` payload. The job begins at `analysis`, revision 1, and proceeds to `finished` without a separate role request. Use fictional inputs for both paths.
 
+## Search validated topics
+
+Keep the base Compose file and mock providers for this rehearsal. Submit two copies of the [fictional transcript template](#submit-a-fictional-transcript) as user 1, with known roles, distinct titles, and the changes below. Keep both returned job IDs.
+
+1. For `Fictional morning`, set `duration_seconds` to 3, change turn `t2` to `I felt happy on my walk.` and add this turn after it.
+
+   ```json
+   {"id": "t3", "speaker": "speaker-2", "text": "I was worried about the evening meal.", "start_seconds": 2, "end_seconds": 2.8}
+   ```
+
+2. For `Fictional afternoon`, use the original two-turn duration and change turn `t2` to `I felt relieved when I could walk.`. Poll both jobs until `analysis/finished`.
+3. Send these GET requests using the same user 1 Basic Auth. Set Requestly's query parameter `q` in the Params tab if you prefer to enter the unescaped text.
+
+   ```http
+   GET /jobs/<morning-job-id>/topics?q=daily%20routine
+   GET /jobs/topics?q=%20DAILY%20%20Routine%20&limit=10
+   ```
+
+4. Check `matches` for one session on the first request and both titles on the second. The morning observations should appear as `happy` and then `worried`. Check `analysis_type: mock`, `analyzer_version: mock-v2` and the entry keyed by `t3` in `evidence`. Send that entry's `playback_path` to resolve the fixture's 20-second source moment. Treat the fictional YouTube response as a timestamp check.
+5. Submit the afternoon template as user 2. Send the cross-session request as each user and check only their own job IDs appear. As user 2, send user 1's single-session search and playback path and check both return `404`. Search for `q=nonexistent` and check `matches: []`.
+6. For pagination, send `GET /jobs/topics?q=daily%20routine&limit=1` and pass the returned `next_offset` as the next request's `offset` until it is null. Each page scans one completed session and can be empty when that session has a different topic. At the maximum page size of 20, an empty first page with `next_offset: 20` means the next request should use `limit=20&offset=20`, keeping the same query.
+
+Use an isolated `therapy-m43-*` project with dedicated loopback ports, `RABBITMQ_NAMESPACE=m43-verification`, and the two mock users to run the integration probe. Its synthetic media fixture verifies private S3 playback using real range requests. [Commands and observed results](evidence/m4.3/checks.md)
+
 ## Demonstrate rejected citations locally
 
 ```sh

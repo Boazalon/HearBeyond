@@ -120,6 +120,14 @@ Provider HTTP tests used `httpx.MockTransport` with fictional responses. The app
 
 Finalization passed all 163 distinct tests across the full mock Compose run and the two namespace-specific runs, including browser playback. An in-container probe confirmed one mocked provider request per stage across duplicate deliveries and blocked an additional analysis revision after the shared cap of two. [Finalization evidence](evidence/m4.2/checks.md#finalization-regression)
 
+## M4.3 — Single-session and cross-session topic search
+
+Added owner-scoped topic search for one completed session and across an owner's completed analyses. Search uses exact normalized topic labels and existing SeaweedFS artifacts. SQLite limits each page to completed jobs for the authenticated owner and uses a partial index for ordering. The search response keeps feeling changes in turn order, distinguishes mock and OpenRouter provenance, and resolves evidence and relative playback paths from the stored transcript. Legacy mock-v1 citations pass the same client-speaker check before display.
+
+The local suite passed 161 tests. Ten Compose checks passed across the search and isolated regression runs, including synthetic S3 range playback and Chrome seeking. The first Compose search run reached the owner and topic assertions, then the legacy fixture passed a string where `JobStore` expects a `Path`. The corrected fixture passed and confirmed legacy compatibility and rejection filtering. The course-media search recording, cross-submission reuse and original review feature remain pending. [Search ADR](adr/003-transcript-and-analysis-identity.md#m43-topic-search) · [Verification](evidence/m4.3/checks.md)
+
+Finalization passed 174 distinct tests across the full mock Compose run and three isolated runs. Both the local and Compose regressions verified that 20 newer nonmatching sessions produce an empty first page and that `next_offset: 20` reaches an older matching session. The M4.3 runtime log scan and the repository scan found no sensitive material. [Finalization evidence](evidence/m4.3/checks.md#finalization-regression)
+
 ## Public repository exception
 
 On 2026-12-04, the student confirmed the instructor's approval to keep `Boazalon/HearBeyond` public for Exercise 2. This exception covers repository visibility. Credentials, private transcripts, recordings, sensitive logs, and signed links belong in ignored local or private storage. Public documentation may include the original public video references, fictional fixtures, and sanitized evidence.

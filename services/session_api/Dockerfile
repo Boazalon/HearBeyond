@@ -16,7 +16,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
 COPY --from=dependencies /app/.venv /app/.venv
 RUN mkdir /data && chown 10001:10001 /data
 COPY services/broker.py services/messaging.py services/
-COPY services/analysis_worker/contracts.py services/analysis_worker/
+COPY services/analysis_worker/contracts.py services/analysis_worker/evidence.py services/analysis_worker/
 COPY services/session_api/*.py services/session_api/
 USER 10001:10001
 CMD ["python", "-m", "uvicorn", "services.session_api.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

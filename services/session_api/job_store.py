@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     traceparent TEXT,
     CHECK ((status = 'failed') = (failure_reason IS NOT NULL))
 );
+CREATE INDEX IF NOT EXISTS completed_analysis_by_owner
+    ON jobs(owner_id, created_at DESC, job_id) WHERE stage = 'analysis' AND status = 'finished';
 CREATE TABLE IF NOT EXISTS outbox (
     sequence INTEGER PRIMARY KEY,
     message_id TEXT NOT NULL UNIQUE,
@@ -211,11 +213,15 @@ class JobStore:
         with closing(self._connect()) as db:
             return self._load(db, job_id, owner_id=owner_id)
 
-    def list_jobs(self, *, owner_id: str, limit: int, offset: int) -> list[Job]:
+    def list_jobs(
+        self, *, owner_id: str, limit: int, offset: int, completed_analysis: bool = False
+    ) -> list[Job]:
+        filters = " WHERE owner_id = ?"
+        if completed_analysis:
+            filters += " AND stage = 'analysis' AND status = 'finished'"
         with closing(self._connect()) as db:
             rows = db.execute(
-                SELECT_JOB
-                + " WHERE owner_id = ? ORDER BY created_at DESC, job_id LIMIT ? OFFSET ?",
+                SELECT_JOB + filters + " ORDER BY created_at DESC, job_id LIMIT ? OFFSET ?",
                 (owner_id, limit, offset),
             ).fetchall()
         return [self._decode(row) for row in rows]

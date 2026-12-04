@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from services.analysis_worker.contracts import AnalysisResult, result_key
+from services.analysis_worker.contracts import AnalysisResult, normalize_topic, result_key
 from services.messaging import Duration, FailureReason, Seconds, Stage
 from services.session_api.auth import authenticated_owner
 from services.session_api.contracts import (
@@ -28,9 +28,12 @@ from services.session_api.storage import (
     StorageUnavailable,
 )
 from services.session_api.submission import Accepted, BatchResult, role_artifact, submit
+from services.session_api.topic_search import TopicSearchPage, search_job_topic
+from services.session_api.turn_evidence import resolve_evidence
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 Owner = Annotated[str, Depends(authenticated_owner)]
+TopicQuery = Annotated[str, Query(min_length=1, max_length=160)]
 MAX_ROLE_BODY = 4096
 SUBMISSION_SCHEMA = {
     "oneOf": [
@@ -136,6 +139,37 @@ def list_jobs(
     ]
 
 
+def _topic_query(value: str) -> str:
+    normalized = normalize_topic(value)
+    if not normalized:
+        raise HTTPException(422, "A topic label is required")
+    return normalized
+
+
+@router.get("/topics")
+def search_topics(
+    request: Request,
+    owner: Owner,
+    q: TopicQuery,
+    limit: Annotated[int, Query(ge=1, le=20)] = 10,
+    offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+) -> TopicSearchPage:
+    query = _topic_query(q)
+    jobs = request.app.state.jobs.list_jobs(
+        owner_id=owner, limit=limit + 1, offset=offset, completed_analysis=True
+    )
+    page = TopicSearchPage(matches=[], next_offset=offset + limit if len(jobs) > limit else None)
+    for job in jobs[:limit]:
+        try:
+            match = search_job_topic(_storage(request), job, query)
+        except (ArtifactMissing, InvalidArtifact):
+            page.unavailable_sessions += 1
+            continue
+        if match is not None:
+            page.matches.append(match)
+    return page
+
+
 @router.get("/{job_id}")
 def get_job(job_id: UUID, request: Request, owner: Owner) -> JobStatus:
     return JobStatus.from_job(request.app.state.jobs.get_job(job_id, owner_id=owner))
@@ -151,9 +185,19 @@ def _storage(request: Request) -> ArtifactStore:
 def _private_artifact(request: Request, job_id: UUID, key: str | None) -> dict:
     if key is None:
         raise HTTPException(409, "Artifact is not yet available")
-    if not key.startswith(f"jobs/{job_id}/"):
-        raise StorageUnavailable("Artifact is unavailable")
-    return _storage(request).get_json(key)
+    return _storage(request).get_job_json(job_id, key)
+
+
+@router.get("/{job_id}/topics")
+def search_job_topics(
+    job_id: UUID, request: Request, owner: Owner, q: TopicQuery
+) -> TopicSearchPage:
+    query = _topic_query(q)
+    job = request.app.state.jobs.get_job(job_id, owner_id=owner)
+    if job.stage != Stage.ANALYSIS or job.status != Status.FINISHED:
+        raise HTTPException(409, "Analysis is not finished")
+    match = search_job_topic(_storage(request), job, query)
+    return TopicSearchPage(matches=[] if match is None else [match])
 
 
 def _transcript(request: Request, job: Job) -> StoredTranscript:
@@ -319,19 +363,5 @@ def get_result(job_id: UUID, request: Request, owner: Owner) -> dict:
         for question in result.follow_up_questions
         for turn_id in question.supporting_turn_ids
     )
-    evidence = {}
-    if citations:
-        evidence = {
-            turn.id: {
-                "quote": turn.text,
-                "speaker": turn.speaker,
-                "start_seconds": turn.start_seconds,
-                "end_seconds": turn.end_seconds,
-                "playback_path": f"/jobs/{job_id}/playback?turn_id={turn.id}",
-            }
-            for turn in _transcript(request, job).turns
-            if turn.id in citations
-        }
-        if evidence.keys() != citations:
-            raise StorageUnavailable("Stored analysis evidence is unavailable")
+    evidence = resolve_evidence(job_id, _transcript(request, job), citations) if citations else {}
     return {**result.model_dump(mode="json", exclude_none=True), "evidence": evidence}
