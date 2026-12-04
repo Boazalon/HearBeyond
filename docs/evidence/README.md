@@ -9,5 +9,6 @@ Keep milestone evidence in a separate folder under this directory. Include the d
 - [M2.6 — Media processing and mock transcription](m2.6/checks.md) records synthetic full and pre-cut inputs, real FFmpeg output, mock providers, and isolated regression runs.
 - [M3.1 — Secure playback](m3.1/checks.md) records host HTTP checks, signature expiration, and synthetic browser playback and seeking.
 - [M3.2 — Recovery and persistence](m3.2/checks.md) records fresh Compose startup, worker interruption, broker and artifact persistence, and post-restart owner isolation.
+- [M3.3 — Independent review corrections](m3.3/checks.md) records speaker validation, provider call budget, runtime health, and the role payload limit.
 
 Use fictional fixture IDs or public source references. Keep secrets, private media links, sensitive provider payloads, recordings, and real transcripts out of shared evidence. See the [demo checklist](../demo-checklist.md) for the official video items supported by each run.

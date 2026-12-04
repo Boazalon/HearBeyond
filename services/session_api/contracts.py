@@ -11,12 +11,14 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from services.messaging import Duration, Seconds
 
 Speaker = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 TurnId = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,80}$")]
 InputKind = Literal["full_media", "precut_media", "transcript"]
+INSUFFICIENT_SPEAKERS_DETAIL = "The transcript needs at least two distinct speaker labels"
 
 
 class InputModel(BaseModel):
@@ -97,6 +99,10 @@ class Transcript(InputModel):
         labels = {turn.speaker for turn in self.turns}
         return roles.client in labels and roles.therapist in labels
 
+    def has_distinct_speakers(self) -> bool:
+        first = self.turns[0].speaker
+        return any(turn.speaker != first for turn in self.turns[1:])
+
 
 class SessionInput(SessionSource):
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -121,6 +127,8 @@ class TranscriptSession(SessionInput):
     def check_excerpt(self) -> Self:
         if any(turn.end_seconds > self.duration_seconds for turn in self.transcript.turns):
             raise ValueError("Turn timestamps must stay inside the excerpt")
+        if not self.transcript.has_distinct_speakers():
+            raise PydanticCustomError("insufficient_speakers", INSUFFICIENT_SPEAKERS_DETAIL)
         if self.roles is not None and not self.transcript.contains_roles(self.roles):
             raise ValueError("Role labels must exist in the transcript")
         return self

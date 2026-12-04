@@ -12,7 +12,12 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException
 
 from services.messaging import TraceHeaders
-from services.session_api.contracts import MediaSession, SpeakerRoles, TranscriptSession
+from services.session_api.contracts import (
+    INSUFFICIENT_SPEAKERS_DETAIL,
+    MediaSession,
+    SpeakerRoles,
+    TranscriptSession,
+)
 from services.session_api.job_store import JobStore
 from services.session_api.storage import ArtifactStore, StorageUnavailable
 
@@ -92,7 +97,19 @@ def _intake(
     for index, raw in enumerate(items):
         try:
             item = SESSION.validate_python(raw)
-        except ValidationError:
+        except ValidationError as exc:
+            if any(
+                error["type"] == "insufficient_speakers"
+                for error in exc.errors(include_input=False, include_context=False)
+            ):
+                results.append(
+                    Rejected(
+                        index=index,
+                        code="insufficient_speakers",
+                        detail=INSUFFICIENT_SPEAKERS_DETAIL,
+                    )
+                )
+                continue
             results.append(
                 Rejected(
                     index=index,

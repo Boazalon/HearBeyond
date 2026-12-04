@@ -85,3 +85,15 @@ The corrected live run passed 106 tests and skipped five earlier opt-in probes. 
 The final review ran all five skipped probes in their required isolated namespaces, including signed playback expiry and browser play, seek, and resume. The original three M3.2 job IDs were still available after restoring the isolated stack's default settings. The original development project received the gateway logging fix by recreating only SeaweedFS. All named mounts, the SQLite job fingerprint, and the S3 inventory fingerprint matched before and after. [Final review evidence](evidence/m3.2/checks.md#final-review)
 
 The official Requestly demonstration and video capture of the pause, same-ID result, and post-restart authorization remain pending. M3.2 used synthetic media and deterministic mocks throughout. The later official demonstration still needs the authorized excerpts and a real Deepgram call.
+
+## M3.3 — Independent review corrections
+
+The Astra review returned APPROVE WITH CHANGES. Its P1 findings covered impossible speaker-role mappings and repeated provider calls after output storage failure. Intake now rejects a single-speaker transcript item with a safe explanation. For media input, the transcription worker stores a valid provider transcript with one speaker, then fails the stage with that artifact attached to the event. The owner can still read it. Both paths accept valid two-speaker inputs.
+
+Storage retries now use the same result bytes. Transcription and analysis reserve one call per job, stage, and revision with a conditional private SeaweedFS marker before invocation. Redelivery can reuse a committed artifact. A missing artifact with a spent reservation produces an explicit failure, including when a timeout or crash makes the provider outcome uncertain. The chosen limit favors avoiding duplicate calls at the cost of automatic recovery from a lost response. See [provider budget decision](adr/003-transcript-and-analysis-identity.md#m33-durable-provider-call-budget).
+
+The P2 fixes give a terminated API messaging thread an HTTP 503 health response and leave unexpected event failures unacknowledged. Broker and SQLite errors keep their reconnect behavior. The role endpoint enforces a 4 KiB cap before JSON decoding with or without `Content-Length`. The P3 multipart status-code issue remains deferred. Commands, test counts and the Docker image fix are in the [verification record](evidence/m3.3/checks.md).
+
+Offline verification passed 116 tests. The isolated Compose suite passed six, and the targeted live probes verified HTTP chunking, a readable single-speaker media result, and a retained call reservation across an analysis worker restart.
+
+The final Compose run passed 126 cases. The two cases requiring separate M2.4 and M2.5 settings passed in their own runs. With an unexpected error inside the real API messaging loop, RabbitMQ retained the completion and the same job finished after an API-only restart. A concurrent analysis delivery and a replay after commit both recorded zero extra mock calls. [Final review evidence](evidence/m3.3/checks.md#final-review)

@@ -40,3 +40,9 @@ The API checks clip existence and MIME type at the internal S3 endpoint. A separ
 ## M3.2 gateway logging
 
 The restart test found that SeaweedFS includes the configured S3 access-key ID in an INFO startup record. Compose now sends gateway logs to stderr at WARNING and above. Sanitizing evidence after collection would still leave the access-key ID in Docker's logs. The narrower logging level retains warnings and errors while removing routine INFO diagnostics. The authenticated health and smoke checks continue to verify storage readiness. [SeaweedFS source](https://github.com/seaweedfs/seaweedfs/blob/4.56/weed/s3api/auth_credentials.go#L520-L599) · [M3.2 verification](../evidence/m3.2/checks.md)
+
+## M3.3 role intake and diagnostic transcripts
+
+Uploaded transcripts need at least two distinct speaker labels and get an item-level `insufficient_speakers` rejection before storage if the mapping is impossible. A transcription worker with a valid single-speaker response stores it and sends a failed event with a transcript reference and the same reason. The API commits that reference with the terminal state. The existing owner check governs access, and analysis stays unqueued. Only that transcription failure can carry the diagnostic reference. Speaker labels show what the transcript can represent. They do not verify a provider's diarization.
+
+The role confirmation route checks its 4 KiB request limit before JSON parsing, both on the declared length and on the received stream. This keeps the normal role schema and owner checks while bounding parser input. Legacy transcript artifacts remain readable. The system does not rescan old job rows or rewrite their status on deployment. [M3.3 verification](../evidence/m3.3/checks.md)

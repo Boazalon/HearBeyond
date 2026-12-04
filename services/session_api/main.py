@@ -3,7 +3,7 @@ import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic.json_schema import models_json_schema
@@ -90,11 +90,14 @@ async def dependency_unavailable(_request, _error):
 
 
 @app.get("/health")
-def health() -> dict[str, str | bool]:
+def health(response: Response) -> dict[str, str | bool]:
     runtime = getattr(app.state, "orchestrator", None)
+    healthy = runtime is None or runtime.thread.is_alive()
+    if not healthy:
+        response.status_code = 503
     return {
-        "status": "ok",
+        "status": "ok" if healthy else "unhealthy",
         "service": "session-api",
         "mode": "orchestration",
-        "broker_ready": bool(runtime and runtime.ready.is_set()),
+        "broker_ready": bool(healthy and runtime and runtime.ready.is_set()),
     }

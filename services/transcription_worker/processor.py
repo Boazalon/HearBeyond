@@ -1,11 +1,13 @@
 import wave
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from pydantic import ValidationError
 
 from services.media_format import MAX_PCM_BYTES, PCM_CHANNELS, PCM_RATE, PCM_SAMPLE_BYTES
-from services.messaging import WorkerCommand
+from services.messaging import FailureReason, WorkerCommand
+from services.provider_artifact import ensure_provider_artifact
 from services.session_api.contracts import Transcript
 from services.session_api.storage import (
     MAX_ARTIFACT_JSON,
@@ -39,6 +41,14 @@ def _pcm_duration(path: Path) -> float:
         raise InvalidWorkInput("PCM audio is invalid") from None
 
 
+class InsufficientSpeakers(InvalidWorkInput):
+    failure_reason = FailureReason.INSUFFICIENT_SPEAKERS
+
+    def __init__(self, key: str):
+        super().__init__("The provider transcript contains fewer than two speaker labels")
+        self.artifacts = {"transcript": key}
+
+
 class TranscriptionProcessor:
     def __init__(self, storage: ArtifactStore, provider: TranscriptionProvider):
         self.storage = storage
@@ -49,24 +59,29 @@ class TranscriptionProcessor:
         key = f"{prefix}/transcript.json"
         source = command.artifacts.audio
         assert source is not None  # Validated transcription command.
-        try:
-            self._read_transcript(key)
-        except ArtifactMissing:
-            self._create_transcript(source, key)
+        transcript = ensure_provider_artifact(
+            self.storage,
+            key,
+            self._read_transcript,
+            lambda reserve: self._transcribe(source, reserve),
+        )
+        if not transcript.has_distinct_speakers():
+            raise InsufficientSpeakers(key)
         return {"transcript": key}
 
-    def _read_transcript(self, key: str) -> None:
+    def _read_transcript(self, key: str) -> Transcript:
         try:
-            Transcript.model_validate(self.storage.get_json(key))
+            return Transcript.model_validate(self.storage.get_json(key))
         except (InvalidArtifact, ValidationError):
             raise InvalidWorkInput("Stored transcript is invalid") from None
 
-    def _create_transcript(self, source: str, key: str) -> None:
+    def _transcribe(self, source: str, reserve: Callable[[], None]) -> tuple[Transcript, bytes]:
         try:
             with TemporaryDirectory(prefix="therapy-transcription-") as directory:
                 path = Path(directory) / "audio.wav"
                 self.storage.download(source, path, MAX_PCM_BYTES)
                 duration = _pcm_duration(path)
+                reserve()
                 # Re-validate the serialization at the provider boundary.
                 body = self.provider.transcribe(path, duration).model_dump_json().encode()
                 if len(body) > MAX_ARTIFACT_JSON:
@@ -79,5 +94,4 @@ class TranscriptionProcessor:
         except OSError:
             raise TransientWorkError("Temporary transcription files are unavailable") from None
 
-        if not self.storage.put_json_if_absent(key, body):
-            self._read_transcript(key)
+        return transcript, body

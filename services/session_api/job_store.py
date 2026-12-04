@@ -262,7 +262,7 @@ class JobStore:
 
     def _apply_current_event(self, db: sqlite3.Connection, job: Job, event: WorkerEvent) -> None:
         now = datetime.now(UTC)
-        artifacts = job.artifacts
+        artifacts = job.artifacts.model_copy(update=event.artifacts.model_dump(exclude_none=True))
         started_at = job.stage_started_at
         if event.kind == EventKind.STARTED:
             status = Status.RUNNING
@@ -270,9 +270,6 @@ class JobStore:
         elif event.kind == EventKind.FAILED:
             status = Status.FAILED
         else:
-            artifacts = job.artifacts.model_copy(
-                update=event.artifacts.model_dump(exclude_none=True)
-            )
             if job.stage != Stage.ANALYSIS:
                 next_stage = Stage.TRANSCRIPTION if job.stage == Stage.MEDIA else Stage.ROLES
                 self._advance(db, job, next_stage, artifacts, now)

@@ -21,10 +21,17 @@ class Orchestrator:
         self.queues = queues
         self.ready = Event()
         self.stop_requested = Event()
-        self.thread = Thread(target=self.run, name="job-messaging", daemon=True)
+        self.thread = Thread(target=self._supervise, name="job-messaging", daemon=True)
 
     def start(self) -> None:
         self.thread.start()
+
+    def _supervise(self) -> None:
+        try:
+            self.run()
+        except Exception:
+            # The connection has closed without acknowledging an unexpected failure.
+            log.error("Messaging runtime stopped unexpectedly")
 
     def stop(self) -> None:
         self.stop_requested.set()

@@ -7,10 +7,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from services.messaging import Duration, FailureReason, Seconds, Stage
 from services.session_api.auth import authenticated_owner
 from services.session_api.contracts import (
+    INSUFFICIENT_SPEAKERS_DETAIL,
     InputModel,
     SessionSource,
     SpeakerRoles,
@@ -28,6 +30,7 @@ from services.session_api.submission import Accepted, BatchResult, role_artifact
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 Owner = Annotated[str, Depends(authenticated_owner)]
+MAX_ROLE_BODY = 4096
 SUBMISSION_SCHEMA = {
     "oneOf": [
         {"$ref": "#/components/schemas/TranscriptSession"},
@@ -242,8 +245,38 @@ def get_playback(
     )
 
 
-@router.put("/{job_id}/roles")
-def confirm_roles(job_id: UUID, request: Request, owner: Owner, roles: SpeakerRoles) -> JobStatus:
+@router.put(
+    "/{job_id}/roles",
+    responses={413: {"description": "Role confirmation exceeds 4 KiB"}},
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": SpeakerRoles.model_json_schema()}},
+        }
+    },
+)
+async def confirm_roles(job_id: UUID, request: Request, owner: Owner) -> JobStatus:
+    declared_size = request.headers.get("content-length")
+    if declared_size is not None:
+        try:
+            length = int(declared_size)
+        except ValueError:
+            raise HTTPException(422, "Invalid Content-Length") from None
+        if length > MAX_ROLE_BODY:
+            raise HTTPException(413, "Role confirmation exceeds 4 KiB")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_ROLE_BODY:
+            raise HTTPException(413, "Role confirmation exceeds 4 KiB")
+        body.extend(chunk)
+    try:
+        roles = SpeakerRoles.model_validate_json(body)
+    except ValidationError:
+        raise HTTPException(422, "Invalid request fields") from None
+    return await run_in_threadpool(_confirm_roles, job_id, request, owner, roles)
+
+
+def _confirm_roles(job_id: UUID, request: Request, owner: str, roles: SpeakerRoles) -> JobStatus:
     store = request.app.state.jobs
     job = store.get_job(job_id, owner_id=owner)
     key, body = role_artifact(job_id, roles)
@@ -251,7 +284,10 @@ def confirm_roles(job_id: UUID, request: Request, owner: Owner, roles: SpeakerRo
         return JobStatus.from_job(job)
     if job.stage != Stage.ROLES or job.status != Status.WAITING:
         raise InvalidTransition("Job is not waiting for speaker roles")
-    if not _transcript(request, job).contains_roles(roles):
+    transcript = _transcript(request, job)
+    if not transcript.has_distinct_speakers():
+        raise HTTPException(422, INSUFFICIENT_SPEAKERS_DETAIL)
+    if not transcript.contains_roles(roles):
         raise HTTPException(422, "Both speaker labels must exist in the transcript")
     _storage(request).put_json(key, body)
     return JobStatus.from_job(store.confirm_roles(job_id, owner_id=owner, role_map=key))

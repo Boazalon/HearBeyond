@@ -1,7 +1,10 @@
+from collections.abc import Callable
+
 from pydantic import ValidationError
 
 from services.analysis_worker.analyzer import AnalysisResult, Analyzer
 from services.messaging import WorkerCommand
+from services.provider_artifact import ensure_provider_artifact
 from services.session_api.contracts import SpeakerRoles, Transcript
 from services.session_api.storage import ArtifactMissing, ArtifactStore, InvalidArtifact
 from services.worker_runtime import InvalidWorkInput
@@ -15,13 +18,17 @@ class AnalysisProcessor:
     def process(self, command: WorkerCommand) -> str:
         prefix = f"jobs/{command.job_id}/"
         result_key = f"{prefix}analysis/{command.stage_revision}/mock-v1.json"
-        try:
-            self._read_result(result_key)
-        except ArtifactMissing:
-            pass
-        else:
-            return result_key
+        ensure_provider_artifact(
+            self.storage,
+            result_key,
+            self._read_result,
+            lambda reserve: self._analyze(command, reserve),
+        )
+        return result_key
 
+    def _analyze(
+        self, command: WorkerCommand, reserve: Callable[[], None]
+    ) -> tuple[AnalysisResult, bytes]:
         transcript_key, roles_key = command.artifacts.transcript, command.artifacts.role_map
         assert transcript_key is not None and roles_key is not None  # Validated analysis command.
         try:
@@ -32,13 +39,12 @@ class AnalysisProcessor:
         if not transcript.contains_roles(roles):
             raise InvalidWorkInput("Confirmed roles do not match the transcript")
 
+        reserve()
         result = self.analyzer.analyze(transcript, roles)
-        if not self.storage.put_json_if_absent(result_key, result.model_dump_json().encode()):
-            self._read_result(result_key)
-        return result_key
+        return result, result.model_dump_json().encode()
 
-    def _read_result(self, key: str) -> None:
+    def _read_result(self, key: str) -> AnalysisResult:
         try:
-            AnalysisResult.model_validate(self.storage.get_json(key))
+            return AnalysisResult.model_validate(self.storage.get_json(key))
         except (InvalidArtifact, ValidationError):
             raise InvalidWorkInput("The existing mock result is invalid") from None

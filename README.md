@@ -40,6 +40,8 @@ docker compose exec -T media-worker ffmpeg -version
 
 Compose waits for the RabbitMQ and SeaweedFS health checks before starting the application services. The API initializes the SQLite schema, the messaging clients declare the durable queues, and SeaweedFS initializes the private bucket. The health endpoint reports `mode: orchestration` and whether the broker loop is connected. The API can accept inputs while RabbitMQ reconnects, provided SQLite and S3 are available. Worker health checks verify access to the broker and storage ports.
 
+If the API's messaging thread exits unexpectedly, `GET /health` returns HTTP 503. Restart `session-api` to resume message processing in that case. A temporary broker outage leaves the thread alive and sets `broker_ready: false` while it retries.
+
 ## Recover and restart
 
 Use `docker compose stop analysis-worker` to leave the API, media processing, and transcription running. The owner can retrieve the transcript, confirm roles, and see the same job wait at `analysis/waiting`. Use `docker compose start analysis-worker`, then retrieve the result with the original job ID.
@@ -65,6 +67,10 @@ An intake response returns one outcome per item, with `202` if any item was acce
 For media, attach the whole source with `full_media` or attach only the excerpt with `precut_media`. The worker selects the interval only for full sources. FFprobe verifies that the requested interval is covered by the selected audio and video tracks and checks the rendered outputs before storage. A boundary failure is reported as `invalid_media_boundaries`. The worker produces H.264/AAC MP4 for video or WAV for audio-only inputs, plus mono 16 kHz, 16-bit PCM WAV for transcription. The mock transcript is available at `role_confirmation/waiting`. Its speaker labels are `speaker-0` and `speaker-1` and its fictional text is deterministic. The Deepgram adapter is exercised through mocked HTTP. The Compose worker uses the offline mock.
 
 For a transcript, include known roles to queue analysis immediately, or omit them and use `PUT /jobs/{job_id}/roles` later. When the job is finished, the result identifies itself as `analysis_type: mock` and `analyzer_version: mock-v1`. Its topic, feeling, turn-ID, and question fields exercise the workflow with deterministic keyword rules. Real AI analysis, full citation validation, and reuse across submissions are later milestones.
+
+Uploaded transcripts need at least two distinct speaker labels. For media, a worker result with one speaker remains available to the owner while the job reports `transcription/failed` with `insufficient_speakers`. Role confirmation accepts a JSON body up to 4 KiB and returns HTTP 413 when it exceeds that limit.
+
+Each transcription or analysis revision reserves one provider invocation before calling the provider. Output writes retry using the response already in memory. If a redelivery finds a spent reservation with no stored result, the job reports `provider_call_budget_exhausted`. This avoids automatically repeating a provider request with an uncertain outcome. Compose still uses mocks. [Provider budget decision](docs/adr/003-transcript-and-analysis-identity.md#m33-durable-provider-call-budget)
 
 Playback resolves timestamps from the stored transcript. YouTube offsets are added to the turn times, and the link starts on a whole second. Private S3 clips use excerpt-relative media fragments and support seek requests with HTTP byte ranges. The API authorizes the owner before signing, and an issued URL is a bearer credential until expiry. Keep it out of recording and logs. [Playback walkthrough](docs/requestly.md#resolve-playback)
 

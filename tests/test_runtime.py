@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 from datetime import UTC, datetime
@@ -7,10 +8,12 @@ from uuid import uuid4
 
 import pika
 import pytest
+from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
 from services.session_api import runtime
 from services.session_api.job_store import JobStore
+from services.session_api.main import app
 
 
 def test_runtime_reconnects_and_flushes_persisted_work(tmp_path, monkeypatch):
@@ -164,3 +167,62 @@ def test_runtime_keeps_processing_and_flushing_after_bad_deliveries(tmp_path, mo
     job = store.get_job(job.job_id, owner_id="user-1")
     assert job.status == "running"
     assert job.stage_started_at == datetime(2026, 12, 3, 8, tzinfo=UTC)
+
+
+def test_unexpected_failure_in_runtime_loop_closes_delivery_and_fails_health(
+    tmp_path, monkeypatch, caplog
+):
+    store = JobStore(tmp_path / "delivery.sqlite3")
+    job = store.create_media_job("user-1", "Fictional clip", "fixtures/clip.wav")
+    event = {
+        "schema_version": 1,
+        "message_id": str(uuid4()),
+        "job_id": str(job.job_id),
+        "stage": "media",
+        "stage_revision": 1,
+        "kind": "started",
+        "occurred_at": "2026-12-03T00:00:00Z",
+    }
+    connection = MagicMock()
+    connection.__enter__.return_value = connection
+    publisher, consumer = Mock(), Mock()
+    connection.channel.side_effect = [publisher, consumer]
+    monkeypatch.setattr(runtime.pika, "BlockingConnection", Mock(return_value=connection))
+    error = RuntimeError("private-exception-detail")
+    monkeypatch.setattr(store, "apply_worker_event", Mock(side_effect=error))
+    messaging = runtime.Orchestrator(store, None)
+    in_loop, release = Event(), Event()
+
+    def process_events(**_kwargs):
+        in_loop.set()
+        assert release.wait(5)
+        handler = consumer.basic_consume.call_args.args[1]
+        handler(consumer, Mock(delivery_tag=1), Mock(message_id=None), json.dumps(event).encode())
+
+    connection.process_data_events.side_effect = process_events
+    monkeypatch.setattr(app.state, "orchestrator", messaging, raising=False)
+
+    async def health():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            return await client.get("/health")
+
+    messaging.start()
+    try:
+        assert in_loop.wait(5)
+        healthy = asyncio.run(health())
+        assert healthy.status_code == 200 and healthy.json()["broker_ready"]
+        release.set()
+        messaging.thread.join(timeout=5)
+        assert not messaging.thread.is_alive()
+        unhealthy = asyncio.run(health())
+        assert unhealthy.status_code == 503
+        assert unhealthy.json()["status"] == "unhealthy" and not unhealthy.json()["broker_ready"]
+    finally:
+        release.set()
+        messaging.stop()
+    connection.__exit__.assert_called_once()
+    assert connection.__exit__.call_args.args[1] is error
+    consumer.basic_ack.assert_not_called()
+    consumer.basic_reject.assert_not_called()
+    assert "Messaging runtime stopped unexpectedly" in caplog.text
+    assert "private-exception-detail" not in caplog.text

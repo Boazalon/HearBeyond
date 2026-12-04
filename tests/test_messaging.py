@@ -56,6 +56,22 @@ def test_rejects_invalid_commands(changes: dict) -> None:
         {"kind": "failed"},
         {"kind": "failed", "failure_reason": "raw provider error"},
         {"kind": "started", "failure_reason": "invalid_input"},
+        {
+            "stage": Stage.TRANSCRIPTION,
+            "kind": "failed",
+            "failure_reason": "insufficient_speakers",
+        },
+        {
+            "kind": "failed",
+            "failure_reason": "insufficient_speakers",
+            "artifacts": {"transcript": "out/transcript.json"},
+        },
+        {
+            "stage": Stage.TRANSCRIPTION,
+            "kind": "failed",
+            "failure_reason": "invalid_input",
+            "artifacts": {"transcript": "out/transcript.json"},
+        },
         {"occurred_at": "2026-12-03T00:00:00"},
     ],
 )

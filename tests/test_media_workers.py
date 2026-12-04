@@ -17,6 +17,7 @@ import services.media_worker.processor as media
 from services.broker import Queues
 from services.media_worker.processor import InvalidMediaBoundaries, MediaProcessor
 from services.messaging import Stage, WorkerCommand, WorkerEvent
+from services.provider_artifact import ProviderCallBudgetExhausted
 from services.session_api.storage import ArtifactStore, StorageUnavailable
 from services.transcription_worker.processor import TranscriptionProcessor
 from services.transcription_worker.provider import DeepgramTranscription, MockTranscription
@@ -398,13 +399,25 @@ def transcription_case():
     )
 
 
-def test_mock_transcription_and_duplicate_delivery(tmp_path):
+def test_mock_transcription_storage_retry_and_duplicate_delivery(tmp_path, monkeypatch):
     command = transcription_case()
     s3 = MemoryS3()
     s3.objects[command.artifacts.audio] = samples_wav()
     storage = ArtifactStore(s3, "fixtures")
     provider = Mock(wraps=MockTranscription())
     worker = TranscriptionProcessor(storage, provider)
+    write = s3.put_object
+    attempts = []
+
+    def flaky_transcript_write(**kwargs):
+        if kwargs["Key"].endswith("/transcript.json"):
+            attempts.append(kwargs["Body"])
+            if len(attempts) < 3:
+                raise ClientError({"ResponseMetadata": {"HTTPStatusCode": 503}}, "PutObject")
+        return write(**kwargs)
+
+    monkeypatch.setattr(s3, "put_object", flaky_transcript_write)
+    monkeypatch.setattr("services.provider_artifact.sleep", Mock())
     key = worker.process(command)["transcript"]
     assert key == f"jobs/{command.job_id}/transcription/2/transcript.json"
     expected = [
@@ -415,8 +428,11 @@ def test_mock_transcription_and_duplicate_delivery(tmp_path):
     assert [
         (t["id"], t["speaker"], t["start_seconds"], t["end_seconds"]) for t in turns
     ] == expected
-    assert worker.process(command)["transcript"] == key
-    assert provider.transcribe.call_count == 1 and s3.writes == [key]
+    restarted = TranscriptionProcessor(ArtifactStore(s3, "fixtures"), provider)
+    assert restarted.process(command)["transcript"] == key
+    assert provider.transcribe.call_count == 1
+    assert s3.writes == [key.replace("transcript.json", "provider-call.json"), key]
+    assert attempts == [s3.objects[key]] * 3
     path, duration = provider.transcribe.call_args.args
     assert not path.exists() and duration == 3.0
     assert MockTranscription().transcribe(tmp_path, 3.0).model_dump()["turns"] == turns
@@ -443,7 +459,54 @@ def test_transcription_does_not_persist_out_of_range_provider_output():
     provider.transcribe.return_value = MockTranscription().transcribe(None, 4.0)
     with pytest.raises(InvalidWorkInput, match="exceed the audio duration"):
         TranscriptionProcessor(ArtifactStore(s3, "fixtures"), provider).process(command)
-    assert not s3.writes
+    assert s3.writes == [f"jobs/{command.job_id}/transcription/2/provider-call.json"]
+
+
+def test_transcription_never_recalls_provider_after_persistence_exhaustion(monkeypatch):
+    command = transcription_case()
+    s3 = MemoryS3()
+    s3.objects[command.artifacts.audio] = samples_wav()
+    s3.fail_key = f"jobs/{command.job_id}/transcription/2/transcript.json"
+    provider = Mock(wraps=MockTranscription())
+    monkeypatch.setattr("services.provider_artifact.sleep", Mock())
+    with pytest.raises(StorageUnavailable):
+        TranscriptionProcessor(ArtifactStore(s3, "fixtures"), provider).process(command)
+    provider.transcribe.assert_called_once()
+    s3.fail_key = None
+    restarted_provider = Mock(wraps=MockTranscription())
+    with pytest.raises(ProviderCallBudgetExhausted):
+        TranscriptionProcessor(ArtifactStore(s3, "fixtures"), restarted_provider).process(command)
+    restarted_provider.transcribe.assert_not_called()
+
+
+def test_one_speaker_is_persisted_before_failure_and_reused_on_redelivery():
+    command = transcription_case()
+    s3 = MemoryS3()
+    s3.objects[command.artifacts.audio] = samples_wav()
+    transcript = MockTranscription().transcribe(None, 3)
+    transcript.turns.pop()
+    provider = Mock()
+    provider.transcribe.return_value = transcript
+    process = TranscriptionProcessor(ArtifactStore(s3, "fixtures"), provider).process
+    worker = StageWorker(Stage.TRANSCRIPTION, process, Queues())
+    consumer, publisher = Mock(), Mock()
+
+    for tag in (1, 2):
+        worker.handle(
+            consumer,
+            publisher,
+            SimpleNamespace(delivery_tag=tag),
+            pika.BasicProperties(),
+            command.model_dump_json().encode(),
+            process,
+            Mock(),
+        )
+        event = WorkerEvent.model_validate_json(publisher.basic_publish.call_args.kwargs["body"])
+        assert event.kind == "failed" and event.failure_reason == "insufficient_speakers"
+        assert event.artifacts.transcript in s3.objects
+    provider.transcribe.assert_called_once()
+    consumer.basic_ack.assert_not_called()
+    assert consumer.basic_reject.call_count == 2
 
 
 def test_deepgram_prerecorded_diarization_with_mock_http(tmp_path):
@@ -555,7 +618,7 @@ def test_transcription_worker_rejects_poison_then_retries_and_confirms_before_ac
     assert consumer.basic_reject.call_count == 2
     publisher.basic_publish.side_effect = None
     handle(body, attempt=2)
-    assert len(s3.writes) == 1
+    assert len(s3.writes) == 2
     completed = publisher.basic_publish.call_args.kwargs
     assert completed["properties"].message_id == first_completion["properties"].message_id
     assert completed["mandatory"] and completed["properties"].delivery_mode == 2

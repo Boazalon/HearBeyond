@@ -20,7 +20,7 @@ Direct API publication after a SQLite commit is shorter and leaves a crash windo
 
 ## Consequences and trade-offs
 
-Delivery is at least once. Duplicates can occur after a broker confirm or before an ACK. Stable artifacts and guarded transitions limit repeat work. A crash after a provider accepts a request but before its output is stored can still cause a second paid call. Queue names, retry limits and delay, startup probes, and image tags are implementation details.
+Delivery is at least once. Duplicates can occur after a broker confirm or before an ACK. Stable artifacts and guarded transitions limit repeat work. M3.3 adds a provider reservation and deliberately fails when a crashed delivery's provider outcome cannot be recovered. Queue names, retry limits and delay, startup probes, and image tags are implementation details.
 
 ## M2.3 implementation details
 
@@ -37,3 +37,7 @@ The incoming event schema normalizes timezone-aware timestamps to UTC and reject
 ## M2.6 shared worker runtime
 
 All three consumers now use the same Pika loop. One thread owns the connection, sends confirmed events, and pumps heartbeats while an executor processes a delivery. For a transient processing failure, the worker confirms a persistent retry before releasing the current delivery. Retry headers carry a maximum of three attempts per chain. Connection loss across the retry-confirm and reject boundary can redeliver the original as well as the retry. Stable event IDs, conditional artifact writes, and API revision checks handle those duplicates. A worker reports a fixed failure reason for permanently invalid stage input.
+
+## M3.3 runtime supervision
+
+Recoverable broker, I/O, and SQLite errors close the connection and retry with backoff. An unexpected loop exception closes the connection, leaves the failed event unacknowledged, and logs a fixed message. When the configured thread has exited, `/health` responds with HTTP 503 and `broker_ready: false`. Restart the API service to resume an unexpectedly terminated loop. A temporary broker outage still shows `broker_ready: false` while the live loop recovers. Retrying arbitrary exceptions automatically could loop on the same permanent fault. [M3.3 verification](../evidence/m3.3/checks.md)

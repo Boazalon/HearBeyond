@@ -33,6 +33,8 @@ class FailureReason(StrEnum):
     DEPENDENCY_UNAVAILABLE = "dependency_unavailable"
     PROCESSING_FAILED = "processing_failed"
     RETRY_EXHAUSTED = "retry_exhausted"
+    INSUFFICIENT_SPEAKERS = "insufficient_speakers"
+    PROVIDER_CALL_BUDGET_EXHAUSTED = "provider_call_budget_exhausted"
 
 
 WorkerStage = Literal[Stage.MEDIA, Stage.TRANSCRIPTION, Stage.ANALYSIS]
@@ -146,6 +148,10 @@ class WorkerEvent(WorkerMessage):
     @model_validator(mode="after")
     def require_stage_outputs(self) -> Self:
         expected = RESULT_ARTIFACTS[self.stage] if self.kind == EventKind.COMPLETED else set()
+        if self.failure_reason == FailureReason.INSUFFICIENT_SPEAKERS:
+            if self.stage != Stage.TRANSCRIPTION:
+                raise ValueError("Speaker-count failures belong only on transcription events")
+            expected = {"transcript"}
         if set(self.artifacts.model_dump(exclude_none=True)) != expected:
             raise ValueError("Event artifacts do not match stage outputs")
         if (self.kind == EventKind.FAILED) != (self.failure_reason is not None):

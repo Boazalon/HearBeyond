@@ -18,7 +18,7 @@ from services.broker import Queues
 from services.messaging import Stage, WorkerCommand, WorkerEvent
 from services.session_api.contracts import SpeakerRoles, Transcript
 from services.session_api.storage import ArtifactStore, StorageUnavailable
-from services.worker_runtime import MAX_ATTEMPTS, StageWorker, attempt_header
+from services.worker_runtime import MAX_ATTEMPTS, StageWorker, TransientWorkError, attempt_header
 
 ATTEMPT_HEADER = attempt_header(Stage.ANALYSIS)
 
@@ -143,6 +143,7 @@ def test_processor_reads_inputs_and_preserves_results_by_revision(job):
         ("get", key),
         ("get", command.artifacts.transcript),
         ("get", command.artifacts.role_map),
+        ("put", key.replace("mock-v1.json", "provider-call.json")),
         ("put", key),
     ]
     assert json.loads(fake.objects[key])["analysis_type"] == "mock"
@@ -158,9 +159,10 @@ def test_conditional_conflict_preserves_concurrent_result(job, monkeypatch):
     put = fake.put_object
 
     def concurrent_writer(**kwargs):
-        result = json.loads(kwargs["Body"])
-        result["notice"] = "Result already committed by the first delivery."
-        fake.objects[kwargs["Key"]] = json.dumps(result).encode()
+        if kwargs["Key"].endswith("/mock-v1.json"):
+            result = json.loads(kwargs["Body"])
+            result["notice"] = "Result already committed by the first delivery."
+            fake.objects[kwargs["Key"]] = json.dumps(result).encode()
         return put(**kwargs)
 
     monkeypatch.setattr(fake, "put_object", concurrent_writer)
@@ -168,6 +170,69 @@ def test_conditional_conflict_preserves_concurrent_result(job, monkeypatch):
     assert (
         json.loads(fake.objects[key])["notice"] == "Result already committed by the first delivery."
     )
+
+
+def test_analysis_retries_storage_without_repeating_provider(job, monkeypatch):
+    command, analyzer, fake, processor = job
+    write = fake.put_object
+    output_attempts = []
+
+    def flaky_result_write(**kwargs):
+        if kwargs["Key"].endswith("/mock-v1.json"):
+            output_attempts.append(kwargs["Body"])
+            if len(output_attempts) < 3:
+                raise ClientError({"ResponseMetadata": {"HTTPStatusCode": 503}}, "PutObject")
+        return write(**kwargs)
+
+    monkeypatch.setattr(fake, "put_object", flaky_result_write)
+    monkeypatch.setattr("services.provider_artifact.sleep", Mock())
+    key = processor.process(command)
+    analyzer.analyze.assert_called_once()
+    assert output_attempts == [fake.objects[key]] * 3
+    restarted_provider = Mock(wraps=MockAnalyzer())
+    restarted = AnalysisProcessor(ArtifactStore(fake, "test-bucket"), restarted_provider)
+    assert restarted.process(command.model_copy(update={"message_id": uuid4()})) == key
+    restarted_provider.analyze.assert_not_called()
+
+
+@pytest.mark.parametrize("uncertain", ["provider", "storage", "reservation"])
+def test_analysis_budget_survives_unconfirmed_outcomes_and_worker_restart(
+    job, monkeypatch, uncertain
+):
+    command, analyzer, fake, processor = job
+    write = fake.put_object
+    failure = ClientError({"ResponseMetadata": {"HTTPStatusCode": 503}}, "PutObject")
+
+    def ambiguous_write(**kwargs):
+        if uncertain == "storage" and kwargs["Key"].endswith("/mock-v1.json"):
+            raise failure
+        write(**kwargs)
+        if uncertain == "reservation" and kwargs["Key"].endswith("/provider-call.json"):
+            raise failure
+
+    monkeypatch.setattr(fake, "put_object", ambiguous_write)
+    monkeypatch.setattr("services.provider_artifact.sleep", Mock())
+    if uncertain == "provider":
+        analyzer.analyze.side_effect = TransientWorkError("Uncertain provider outcome")
+    process = partial(analysis_artifacts, processor)
+    publisher, consumer = Mock(), Mock()
+    deliver(StageWorker(Stage.ANALYSIS, process, Queues()), command, consumer, publisher)
+    assert [event.kind for event in events_on(publisher)] == ["started"]
+    consumer.basic_ack.assert_not_called()
+    assert analyzer.analyze.call_count == (0 if uncertain == "reservation" else 1)
+
+    monkeypatch.setattr(fake, "put_object", write)
+    restarted_provider = Mock(wraps=MockAnalyzer())
+    restarted = AnalysisProcessor(ArtifactStore(fake, "test-bucket"), restarted_provider)
+    process = partial(analysis_artifacts, restarted)
+    consumer, publisher = Mock(), Mock()
+    # A delivery can return without the retry header. The budget is still spent.
+    deliver(StageWorker(Stage.ANALYSIS, process, Queues()), command, consumer, publisher)
+    last = events_on(publisher)[-1]
+    assert last.kind == "failed" and last.failure_reason == "provider_call_budget_exhausted"
+    restarted_provider.analyze.assert_not_called()
+    consumer.basic_ack.assert_not_called()
+    consumer.basic_reject.assert_called_once_with(delivery_tag=1, requeue=False)
 
 
 def test_confirm_failure_leaves_delivery_unacknowledged_and_reuses_result(job):

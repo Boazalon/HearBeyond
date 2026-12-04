@@ -28,6 +28,7 @@ MAX_ATTEMPTS = 3
 
 class InvalidWorkInput(ValueError):
     failure_reason = FailureReason.INVALID_INPUT
+    artifacts: dict[str, str] | None = None
 
 
 class TransientWorkError(RuntimeError):
@@ -105,9 +106,16 @@ class StageWorker:
         try:
             artifacts = process(command)
         except InvalidWorkInput as exc:
-            self._event(publisher, command, headers, EventKind.FAILED, failure=exc.failure_reason)
+            self._event(
+                publisher,
+                command,
+                headers,
+                EventKind.FAILED,
+                failure=exc.failure_reason,
+                artifacts=exc.artifacts,
+            )
             consumer.basic_reject(delivery_tag=tag, requeue=False)
-            log.warning("%s input is missing or invalid", self.stage)
+            log.warning("%s failed: %s", self.stage, exc.failure_reason.value)
         except (StorageUnavailable, TransientWorkError):
             if attempt < MAX_ATTEMPTS:
                 wait(0.25 * attempt)

@@ -14,8 +14,9 @@ from botocore.exceptions import ClientError
 from httpx import ASGITransport, AsyncClient
 
 from services.messaging import WorkerEvent
+from services.session_api.api import MAX_ROLE_BODY
 from services.session_api.auth import configured_users
-from services.session_api.contracts import SessionSource
+from services.session_api.contracts import SessionSource, SpeakerRoles
 from services.session_api.job_store import JobStore
 from services.session_api.main import app
 from services.session_api.runtime import Orchestrator
@@ -191,6 +192,37 @@ def test_transcript_intake_and_owner_isolation(api):
         assert outsider.json() == missing.json()
 
 
+@pytest.mark.parametrize("multipart", [False, True])
+def test_single_speaker_uploaded_items_rejected_but_two_speakers_accepted(api, multipart):
+    request, store, _ = api
+    single_speaker = {
+        "turns": [
+            {**turn, "speaker": "speaker-1", "text": "private-fictional-turn"}
+            for turn in TRANSCRIPT["turns"]
+        ]
+    }
+    manifest = {
+        "sessions": [
+            transcript_session(transcript=single_speaker),
+            transcript_session(transcript=single_speaker, roles=ROLES),
+            transcript_session(roles=ROLES),
+        ]
+    }
+    options = (
+        {"files": {"manifest": (None, json.dumps(manifest))}} if multipart else {"json": manifest}
+    )
+    response = request("POST", "/jobs", **options)
+    assert response.status_code == 202
+    first, second, valid = response.json()["items"]
+    for item in (first, second):
+        assert item["code"] == "insufficient_speakers"
+        assert "two distinct speaker labels" in item["detail"]
+        assert "job_id" not in item
+    assert "private-fictional-turn" not in response.text
+    assert request("GET", f"/jobs/{valid['job_id']}/transcript").json() == TRANSCRIPT
+    assert len(store.pending_commands()) == 1
+
+
 def test_multipart_partial_acceptance_and_offsets(api):
     request, store, fake = api
     body = wav_bytes()
@@ -337,6 +369,93 @@ def test_events_make_artifacts_available_and_roles_are_idempotent(api):
     assert channel.basic_ack.call_count == 3
     assert request("GET", path + "/result").json() == {"findings": []}
     assert request("GET", path + "/result", auth=OTHER).status_code == 404
+
+
+def test_failed_media_transcription_keeps_private_transcript_access(api):
+    request, store, fake = api
+    job = store.create_media_job("user-1", "Synthetic audio", "fixtures/source.wav")
+    path = f"/jobs/{job.job_id}"
+    prefix = f"jobs/{job.job_id}"
+    transcript_key = f"{prefix}/transcription/2/transcript.json"
+    single_speaker = {"turns": TRANSCRIPT["turns"][:1]}
+    fake.objects[transcript_key] = json.dumps(single_speaker).encode()
+    messaging, channel = Orchestrator(store, None), Mock()
+    for delivery, kwargs in enumerate(
+        [
+            {
+                "stage": "media",
+                "stage_revision": 1,
+                "kind": "completed",
+                "artifacts": {"clip": f"{prefix}/clip.wav", "audio": f"{prefix}/audio.wav"},
+            },
+            {
+                "stage": "transcription",
+                "stage_revision": 2,
+                "kind": "failed",
+                "artifacts": {"transcript": transcript_key},
+                "failure_reason": "insufficient_speakers",
+            },
+        ],
+        1,
+    ):
+        event = WorkerEvent(
+            schema_version=1,
+            message_id=uuid4(),
+            job_id=job.job_id,
+            occurred_at=datetime.now(UTC),
+            **kwargs,
+        )
+        messaging.apply_delivery(
+            channel,
+            Mock(delivery_tag=delivery),
+            Mock(message_id=str(event.message_id)),
+            event.model_dump_json().encode(),
+        )
+    assert channel.basic_ack.call_count == 2
+    status = request("GET", path).json()
+    assert (status["stage"], status["status"]) == ("transcription", "failed")
+    assert status["failure_reason"] == "insufficient_speakers"
+    assert status["transcript_available"] and not status["result_available"]
+    assert request("GET", path + "/transcript").json() == single_speaker
+    assert request("GET", path + "/transcript", auth=OTHER).status_code == 404
+    assert request("PUT", path + "/roles", json=ROLES).status_code == 409
+    assert request("GET", path + "/result").status_code == 409
+    assert len(store.pending_commands()) == 2
+
+
+@pytest.mark.parametrize("content_length", [None, "32", str(MAX_ROLE_BODY + 1)])
+def test_oversized_roles_rejected_before_parsing(api, monkeypatch, content_length):
+    request, store, fake = api
+    reply = request("POST", "/jobs", json=transcript_session())
+    path = f"/jobs/{reply.json()['items'][0]['job_id']}/roles"
+    snapshot = fake.objects.copy()
+    parse = Mock(side_effect=AssertionError("JSON parser saw oversized input"))
+    monkeypatch.setattr(SpeakerRoles, "model_validate_json", parse)
+    streamed = []
+
+    async def stream():
+        for data in (b"{", b"x" * MAX_ROLE_BODY):
+            streamed.append(len(data))
+            yield data
+        raise AssertionError("API kept reading an oversized request")
+
+    headers = {"Content-Type": "application/json"}
+    if content_length is not None:
+        headers["Content-Length"] = content_length
+    response = request("PUT", path, headers=headers, content=stream())
+    assert response.status_code == 413
+    assert streamed == ([] if content_length == str(MAX_ROLE_BODY + 1) else [1, MAX_ROLE_BODY])
+    parse.assert_not_called()
+    assert store.pending_commands() == [] and fake.objects == snapshot
+
+
+def test_valid_role_body_at_exact_limit(api):
+    request, _, _ = api
+    reply = request("POST", "/jobs", json=transcript_session())
+    path = f"/jobs/{reply.json()['items'][0]['job_id']}/roles"
+    body = json.dumps(ROLES).encode().ljust(MAX_ROLE_BODY)
+    confirmed = request("PUT", path, headers={"Content-Type": "application/json"}, content=body)
+    assert confirmed.status_code == 200 and confirmed.json()["stage"] == "analysis"
 
 
 @pytest.mark.parametrize(
