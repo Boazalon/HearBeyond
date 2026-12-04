@@ -2,7 +2,7 @@
 
 *Listen deeper. Understand better.*
 
-HearBeyond is a Python backend for reviewing short therapy-session excerpts. It processes uploaded media with FFmpeg and runs media and transcript-only jobs through deterministic mock providers where applicable. The planned analysis workflow connects topics and suggested follow-up questions to the client's words and playback moments.
+HearBeyond is a Python backend for reviewing short therapy-session excerpts. It processes uploaded media with FFmpeg and runs media and transcript-only jobs with deterministic mock providers. It validates citations for grouped findings and suggested follow-up questions, and lets the owner review the cited words and their playback moments.
 
 Built for **Assignment 2, Exercise 2 — Therapy Session Explorer**.
 
@@ -13,7 +13,7 @@ Built for **Assignment 2, Exercise 2 — Therapy Session Explorer**.
 | `session-api` | Authenticates two test users, stores inputs, serves owner-scoped job and artifact routes, and runs the RabbitMQ publisher and event consumer. |
 | `media-worker` | Probes full sources or prepared excerpts, produces a clip and mono PCM WAV with FFmpeg, and stores both privately. |
 | `transcription-worker` | Validates the PCM audio and stores a fictional timestamped transcript for speaker-role confirmation. |
-| `analysis-worker` | Reads transcripts and roles from private S3, writes mock findings and follow-up questions, and publishes progress through RabbitMQ. |
+| `analysis-worker` | Reads private transcripts and confirmed roles, validates structured mock candidates against client turns, and stores the supported items and rejection reasons. |
 | `rabbitmq` | Provides authenticated AMQP on the private Compose network. |
 | `seaweedfs` | Provides authenticated S3 and initializes the private `therapy-sessions` bucket. |
 
@@ -64,13 +64,15 @@ Open `/docs` for OpenAPI. The `/jobs` routes use HTTP Basic and return only the 
 | `GET /jobs/{job_id}/transcript` | Reads the private transcript as soon as the job records it. |
 | `GET /jobs/{job_id}/playback` | Resolves a stored turn using `?turn_id=...`, or returns the whole clip or the YouTube excerpt start without a turn ID. |
 | `PUT /jobs/{job_id}/roles` | Confirms client and therapist labels and queues analysis. Repeating the same mapping returns the current state. |
-| `GET /jobs/{job_id}/result` | Reads the private result when available. |
+| `GET /jobs/{job_id}/result` | Reads the private result and resolves validated mock-v2 citations to stored quotes, speaker labels, times, and owner-only playback paths. |
 
 An intake response returns one outcome per item, with `202` if any item was accepted. A job ID is assigned only after the input is stored in S3 and the SQLite transaction commits. The source URL and original offset stay separate from excerpt-relative turn timestamps. Artifact reads return `409` while an own artifact is pending. Missing jobs and another owner's jobs both return `404`.
 
 For media, attach the whole source with `full_media` or attach only the excerpt with `precut_media`. The worker selects the interval only for full sources. FFprobe verifies that the requested interval is covered by the selected audio and video tracks and checks the rendered outputs before storage. A boundary failure is reported as `invalid_media_boundaries`. The worker produces H.264/AAC MP4 for video or WAV for audio-only inputs, plus mono 16 kHz, 16-bit PCM WAV for transcription. The mock transcript is available at `role_confirmation/waiting`. Its speaker labels are `speaker-0` and `speaker-1` and its fictional text is deterministic. The Deepgram adapter is exercised through mocked HTTP. The Compose worker uses the offline mock.
 
-For a transcript, include known roles to queue analysis immediately, or omit them and use `PUT /jobs/{job_id}/roles` later. When the job is finished, the result identifies itself as `analysis_type: mock` and `analyzer_version: mock-v1`. Its topic, feeling, turn-ID, and question fields exercise the workflow with deterministic keyword rules. Real AI analysis, full citation validation, and reuse across submissions are later milestones.
+For a transcript, include known roles to queue analysis immediately, or omit them and use `PUT /jobs/{job_id}/roles` later. New results report `schema_version: 2`, `candidate_schema_version: 1`, `analysis_type: mock`, `analyzer_version: mock-v2`, and `validator_version: evidence-v1`. The result groups topic mentions in transcript order and retains changes in feeling, including mixed or unclear readings. It includes up to three supported candidate questions and rejection codes for unsupported items. A result with no surviving items reports `insufficient_evidence`. Existing mock-v1 results retain their original shape.
+
+The API resolves each accepted turn ID to its exact stored quote, speaker label, and excerpt-relative times. Each entry includes a relative `playback_path` for the existing authenticated playback endpoint. That endpoint generates the destination when requested. The mock uses keyword rules. Citation validation verifies provenance and speaker attribution, while the therapist evaluates the meaning and any clinical decisions. [Analysis decision](docs/adr/003-transcript-and-analysis-identity.md#m41-structured-candidates-and-evidence)
 
 Uploaded transcripts need at least two distinct speaker labels. For media, a worker result with one speaker remains available to the owner while the job reports `transcription/failed` with `insufficient_speakers`. Role confirmation accepts a JSON body up to 4 KiB and returns HTTP 413 when it exceeds that limit.
 
@@ -100,3 +102,5 @@ RUN_COMPOSE_SMOKE=1 uv run --locked pytest -q
 The live suite checks service health, access, FFmpeg isolation, and broker confirms. Add `RUN_M25_RUNTIME=1` with the [isolated Requestly settings](docs/requestly.md#run-the-isolated-live-probe) to verify both transcript paths with the running mock worker. Add `RUN_M26_RUNTIME=1` with the [isolated media settings](docs/requestly.md#run-the-isolated-media-probe) for both synthetic media paths through all four services. The older M2.4 fictional-event probe runs separately against the M2.4 configuration. See the [video checklist](docs/demo-checklist.md) and [evidence guide](docs/evidence/README.md).
 
 The opt-in [M3.2 recovery tests](docs/requestly.md#run-the-isolated-recovery-tests) stop services and perform a normal Compose teardown and startup. Run them from a dedicated `therapy-m32-*` project with its own volumes and loopback ports.
+
+Run the fictional mixed-response citation demonstration locally with `uv run --locked pytest -q -s tests/test_evidence_validation.py::test_citation_demo`. The test calls the validator used by the running worker. [Citation output and Compose evidence](docs/evidence/m4.1/checks.md)

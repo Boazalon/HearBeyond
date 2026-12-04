@@ -13,10 +13,12 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 from httpx import ASGITransport, AsyncClient
 
+from services.analysis_worker.contracts import result_key
+from services.analysis_worker.evidence import validate_analysis
 from services.messaging import WorkerEvent
 from services.session_api.api import MAX_ROLE_BODY
 from services.session_api.auth import configured_users
-from services.session_api.contracts import SessionSource, SpeakerRoles
+from services.session_api.contracts import SessionSource, SpeakerRoles, Transcript
 from services.session_api.job_store import JobStore
 from services.session_api.main import app
 from services.session_api.runtime import Orchestrator
@@ -421,6 +423,82 @@ def test_failed_media_transcription_keeps_private_transcript_access(api):
     assert request("PUT", path + "/roles", json=ROLES).status_code == 409
     assert request("GET", path + "/result").status_code == 409
     assert len(store.pending_commands()) == 2
+
+
+@pytest.mark.parametrize("version", ["mock-v1", "mock-v2"])
+def test_results_keep_legacy_payload_or_resolve_private_evidence(api, version):
+    request, store, fake = api
+    reply = request("POST", "/jobs", json=transcript_session(roles=ROLES))
+    job_id = UUID(reply.json()["items"][0]["job_id"])
+    key = result_key(job_id, 1).replace("mock-v2", version)
+    if version == "mock-v1":
+        artifact = {
+            "analysis_type": "mock",
+            "analyzer_version": "mock-v1",
+            "topics": [],
+            "follow_up_questions": [],
+        }
+    else:
+        artifact = validate_analysis(
+            {
+                "schema_version": 1,
+                "findings": [
+                    {"topic": "daily routine", "feeling": "unclear", "supporting_turn_ids": ["t2"]},
+                ],
+                "follow_up_questions": [
+                    {
+                        "question": "What made time for the walk?",
+                        "reason": "The client mentioned a walk.",
+                        "supporting_turn_ids": ["t2"],
+                    },
+                ],
+            },
+            Transcript.model_validate(TRANSCRIPT),
+            SpeakerRoles.model_validate(ROLES),
+        ).model_dump(mode="json")
+    fake.objects[key] = json.dumps(artifact).encode()
+    store.apply_worker_event(
+        WorkerEvent(
+            schema_version=1,
+            message_id=uuid4(),
+            job_id=job_id,
+            stage="analysis",
+            stage_revision=1,
+            kind="completed",
+            occurred_at=datetime.now(UTC),
+            artifacts={"analysis": key},
+        )
+    )
+    path = f"/jobs/{job_id}/result"
+    owner = request("GET", path)
+    assert owner.status_code == 200 and owner.headers["cache-control"] == "no-store"
+    assert request("GET", path, auth=OTHER).status_code == 404
+    if version == "mock-v1":
+        assert owner.json() == artifact
+        return
+
+    payload = owner.json()
+    evidence = payload.pop("evidence")
+    assert payload == artifact
+    assert evidence == {
+        "t2": {
+            "quote": TRANSCRIPT["turns"][1]["text"],
+            "speaker": "speaker-1",
+            "start_seconds": 0.6,
+            "end_seconds": 1.5,
+            "playback_path": f"/jobs/{job_id}/playback?turn_id=t2",
+        }
+    }
+    assert "X-Amz-Signature" not in owner.text and b'"quote"' not in fake.objects[key]
+    playback_path = evidence["t2"]["playback_path"]
+    playback = request("GET", playback_path).json()
+    assert playback["kind"] == "youtube" and playback["start_seconds"] == 20.6
+    assert request("GET", playback_path, auth=OTHER).status_code == 404
+
+    # A missing transcript turn cannot turn into placeholder evidence.
+    artifact["topics"][0]["observations"][0]["supporting_turn_ids"] = ["missing"]
+    fake.objects[key] = json.dumps(artifact).encode()
+    assert request("GET", path).status_code == 503
 
 
 @pytest.mark.parametrize("content_length", [None, "32", str(MAX_ROLE_BODY + 1)])

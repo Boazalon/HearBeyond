@@ -2,7 +2,9 @@ from collections.abc import Callable
 
 from pydantic import ValidationError
 
-from services.analysis_worker.analyzer import AnalysisResult, Analyzer
+from services.analysis_worker.analyzer import Analyzer
+from services.analysis_worker.contracts import AnalysisResult, LegacyAnalysisResult, result_key
+from services.analysis_worker.evidence import validate_analysis
 from services.messaging import WorkerCommand
 from services.provider_artifact import ensure_provider_artifact
 from services.session_api.contracts import SpeakerRoles, Transcript
@@ -16,15 +18,21 @@ class AnalysisProcessor:
         self.analyzer = analyzer
 
     def process(self, command: WorkerCommand) -> str:
-        prefix = f"jobs/{command.job_id}/"
-        result_key = f"{prefix}analysis/{command.stage_revision}/mock-v1.json"
+        key = result_key(command.job_id, command.stage_revision)
+        legacy_key = key.removesuffix("mock-v2.json") + "mock-v1.json"
+        try:
+            self._read_result(legacy_key, LegacyAnalysisResult)
+        except ArtifactMissing:
+            pass
+        else:
+            return legacy_key
         ensure_provider_artifact(
             self.storage,
-            result_key,
-            self._read_result,
+            key,
+            lambda artifact_key: self._read_result(artifact_key, AnalysisResult),
             lambda reserve: self._analyze(command, reserve),
         )
-        return result_key
+        return key
 
     def _analyze(
         self, command: WorkerCommand, reserve: Callable[[], None]
@@ -40,11 +48,19 @@ class AnalysisProcessor:
             raise InvalidWorkInput("Confirmed roles do not match the transcript")
 
         reserve()
-        result = self.analyzer.analyze(transcript, roles)
+        raw = self.analyzer.analyze(transcript, roles)
+        try:
+            result = validate_analysis(raw, transcript, roles)
+        except ValidationError:
+            raise InvalidWorkInput("Invalid structured analysis response") from None
         return result, result.model_dump_json().encode()
 
-    def _read_result(self, key: str) -> AnalysisResult:
+    def _read_result[Result: (AnalysisResult, LegacyAnalysisResult)](
+        self,
+        key: str,
+        contract: type[Result],
+    ) -> Result:
         try:
-            return AnalysisResult.model_validate(self.storage.get_json(key))
+            return contract.model_validate(self.storage.get_json(key))
         except (InvalidArtifact, ValidationError):
-            raise InvalidWorkInput("The existing mock result is invalid") from None
+            raise InvalidWorkInput("The stored analysis result is invalid") from None

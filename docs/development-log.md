@@ -97,3 +97,13 @@ The P2 fixes give a terminated API messaging thread an HTTP 503 health response 
 Offline verification passed 116 tests. The isolated Compose suite passed six, and the targeted live probes verified HTTP chunking, a readable single-speaker media result, and a retained call reservation across an analysis worker restart.
 
 The final Compose run passed 126 cases. The two cases requiring separate M2.4 and M2.5 settings passed in their own runs. With an unexpected error inside the real API messaging loop, RabbitMQ retained the completion and the same job finished after an API-only restart. A concurrent analysis delivery and a replay after commit both recorded zero extra mock calls. [Final review evidence](evidence/m3.3/checks.md#final-review)
+
+## M4.1 — Structured analysis and evidence validation
+
+The analysis worker now validates versioned mock candidates against the exact stored transcript and confirmed role map. An invalid entry gets a fixed rejection code and index. Valid findings remain grouped by topic in chronological order, and questions cite the same client-turn IDs. The mock can return an empty result when it has no supported topic. The owner API hydrates each cited turn once and supplies the existing playback route. Stored analysis contains validated references, while the transcript remains the source for quotes, speaker labels, and times.
+
+Results use mock-v2 with explicit candidate schema, result schema, and validator versions. Legacy results retain their original shape and replay without another invocation even when the budget was already reserved. Storage writes keep the M3.3 retries of the same serialized response. Citation validation verifies provenance and leaves interpretation and clinical decisions to the reviewer. Cross-session topic lookup and live provider integration remain pending.
+
+The local suite passed 127 tests. Compose passed 137 with two isolated probes run separately and passing. A mixed-response worker run kept a finding and a question, rejected five entries, and exposed their source turn only to the owner. The first isolated RabbitMQ startup exited with an Erlang cookie permission error. A normal retry reused the same volume and brought all six services up. [Commands and sanitized output](evidence/m4.1/checks.md)
+
+Final review confirmed the saved full Compose and isolated test results against the reviewed image sources. A local FFprobe test failed once and passed on immediate focused and full reruns. Multiple Compose projects running different revisions had stopped workers in the same time window. The verification stack was restored with its existing images and volumes, and all five smoke checks passed. [Final review evidence](evidence/m4.1/checks.md#final-review)

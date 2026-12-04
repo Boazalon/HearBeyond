@@ -240,7 +240,7 @@ def test_live_transcript_paths_with_actual_mock_worker() -> None:
     assert compose(
         "exec", "-T", "session-api", "python", "-", input_text=probe.read_text()
     ).splitlines() == [
-        "Known roles: POST 202 -> analysis/finished (revision 1) -> GET result 200, mock-v1",
+        "Known roles: POST 202 -> analysis/finished (revision 1) -> GET result 200, mock-v2",
         "Unknown roles: role_confirmation/waiting, result 409 -> identical PUT 200 twice -> analysis/finished, one command",
         "Malformed command followed by worker completion; original result unchanged after replay",
         "Second owner: job, transcript, and result all returned 404",

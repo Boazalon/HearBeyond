@@ -1,0 +1,128 @@
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field, StringConstraints, field_validator
+
+from services.session_api.contracts import InputModel, TurnId
+
+Feeling = Literal[
+    "happy",
+    "hopeful",
+    "proud",
+    "relieved",
+    "calm",
+    "sad",
+    "worried",
+    "anxious",
+    "angry",
+    "frustrated",
+    "overwhelmed",
+    "scared",
+    "mixed",
+    "unclear",
+]
+MAX_FINDINGS = 400
+MAX_QUESTIONS = 3
+TopicLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Suggestion = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class CitationCandidate(InputModel):
+    supporting_turn_ids: list[TurnId] = Field(default_factory=list, max_length=20)
+
+
+class FindingCandidate(CitationCandidate):
+    topic: TopicLabel
+    feeling: Feeling
+
+
+class QuestionCandidate(CitationCandidate):
+    question: Suggestion
+    reason: Suggestion
+
+
+class CandidateResponse[Finding, Question](InputModel):
+    schema_version: Literal[1]
+    findings: list[Finding] = Field(max_length=MAX_FINDINGS)
+    follow_up_questions: list[Question] = Field(max_length=30)
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def require_integer_version(cls, value: object) -> object:
+        if type(value) is not int:
+            raise ValueError("Candidate schema version must be an integer")
+        return value
+
+
+StructuredCandidates = CandidateResponse[FindingCandidate, QuestionCandidate]
+
+
+class EvidenceRefs(InputModel):
+    supporting_turn_ids: list[TurnId] = Field(min_length=1, max_length=20)
+
+
+class Observation(EvidenceRefs):
+    feeling: Feeling
+
+
+class Topic(InputModel):
+    topic: TopicLabel
+    observations: list[Observation] = Field(min_length=1)
+
+
+class FollowUp(EvidenceRefs):
+    question: Suggestion
+    reason: Suggestion
+
+
+class RejectedItem(InputModel):
+    item_type: Literal["finding", "question"]
+    index: int = Field(ge=0)
+    reason: Literal[
+        "malformed_item",
+        "missing_evidence",
+        "unknown_turn",
+        "therapist_turn",
+        "non_client_turn",
+        "question_limit_reached",
+    ]
+
+
+class AnalysisResult(InputModel):
+    schema_version: Literal[2]
+    candidate_schema_version: Literal[1]
+    analysis_type: Literal["mock"]
+    analyzer_version: Literal["mock-v2"]
+    validator_version: Literal["evidence-v1"]
+    evidence_status: Literal["supported", "insufficient_evidence"]
+    topics: list[Topic]
+    follow_up_questions: list[FollowUp] = Field(max_length=MAX_QUESTIONS)
+    rejections: list[RejectedItem]
+
+
+class LegacyObservation(InputModel):
+    feeling: Literal["positive", "negative", "mixed", "unclear"]
+    supporting_turn_ids: list[str]
+
+
+class LegacyTopic(InputModel):
+    topic: str
+    observations: list[LegacyObservation]
+
+
+class LegacyFollowUp(InputModel):
+    question: str
+    reason: str
+    supporting_turn_ids: list[str]
+
+
+class LegacyAnalysisResult(InputModel):
+    analysis_type: Literal["mock"] = "mock"
+    analyzer_version: Literal["mock-v1"] = "mock-v1"
+    notice: str = "Deterministic keyword mock for workflow verification only."
+    topics: list[LegacyTopic]
+    follow_up_questions: list[LegacyFollowUp]
+
+
+def result_key(job_id: UUID, stage_revision: int) -> str:
+    return f"jobs/{job_id}/analysis/{stage_revision}/mock-v2.json"

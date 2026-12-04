@@ -129,11 +129,11 @@ def finished(api, job):
     started = datetime.fromisoformat(status["stage_started_at"])
     assert started >= queued
     result = api.get(f"/jobs/{job}/result").raise_for_status()
-    assert result.json()["analyzer_version"] == "mock-v1"
+    assert result.json()["analyzer_version"] == "mock-v2"
     print(
         f"{status['updated_at']} job={job} analysis/finished r{status['stage_revision']}; "
         f"started={status['stage_started_at']}; queue_wait={(started - queued).total_seconds():.3f}s; "
-        "result GET=200 mock-v1"
+        "result GET=200 mock-v2"
     )
 
 

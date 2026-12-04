@@ -28,9 +28,17 @@ The accepted response has HTTP `202` and an item such as `{"index":0,"status":"a
 2. `GET /jobs/<job-id>/transcript` returns the two stored turns. Turn `t2` begins 0.6 seconds into the excerpt. The matching original moment is 18.6 seconds from the start of the YouTube source.
 3. `PUT /jobs/<job-id>/roles` with `{"therapist":"speaker-1","client":"speaker-2"}` queues analysis. Repeat the request to verify that the same stage revision is returned, even if the worker has already finished.
 4. Switch to user 2. Requests for the same job, transcript, role update, or result return `404`. The second user's list contains only their own jobs.
-5. Poll `GET /jobs/<job-id>` until `status` is `finished`. `GET /jobs/<job-id>/result` returns `409` before completion and `200` with a result afterward. For this example, look for `analysis_type: mock`, a `daily routine` topic, an `unclear` feeling, and `t2` as the supporting turn ID. The result and suggested question are produced by the running deterministic worker.
+5. Poll `GET /jobs/<job-id>` until `status` is `finished`. `GET /jobs/<job-id>/result` returns `409` before completion and `200` with a result afterward. For this example, look for `analyzer_version: mock-v2`, a `daily routine` topic, an `unclear` feeling, and `t2` on the finding and question. Open `evidence.t2` for the stored quote, speaker and elapsed times. Send the `playback_path` as the owner to resolve the moment on the original source. For a media job, the same path shape requests a fresh signed clip URL. Switch to user 2 and repeat the result and playback requests to check the two `404` responses.
 
-For the known-roles path, add `"roles": {"therapist":"speaker-1","client":"speaker-2"}` to the original `POST /jobs` payload. The job begins at `analysis`, revision 1, and proceeds to `finished` without a separate role request. Use fictional inputs for both paths. These results exercise the infrastructure before real AI and evidence validation are added.
+For the known-roles path, add `"roles": {"therapist":"speaker-1","client":"speaker-2"}` to the original `POST /jobs` payload. The job begins at `analysis`, revision 1, and proceeds to `finished` without a separate role request. Use fictional inputs for both paths.
+
+## Demonstrate rejected citations locally
+
+```sh
+uv run --locked pytest -q -s tests/test_evidence_validation.py::test_citation_demo
+```
+
+Show the retained work finding and question with client turn `t2`, then the rejected findings and question with their fixed reason codes. The test passes a mixed response to the same validator as the analysis worker. The deterministic mock can return `insufficient_evidence` for excerpts with no accepted items. For the recording, keep the signed clip URLs private and review mock interpretations with the underlying turn. [M4.1 verification](evidence/m4.1/checks.md)
 
 ## Submit a mixed batch with a local file
 

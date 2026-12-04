@@ -12,6 +12,8 @@ import pytest
 from botocore.exceptions import ClientError
 
 from services.analysis_worker.analyzer import MockAnalyzer
+from services.analysis_worker.contracts import LegacyAnalysisResult
+from services.analysis_worker.evidence import validate_analysis
 from services.analysis_worker.processor import AnalysisProcessor
 from services.analysis_worker.worker import analysis_artifacts
 from services.broker import Queues
@@ -127,26 +129,51 @@ def test_mock_is_deterministic_and_uses_client_turns_only():
     roles = SpeakerRoles.model_validate(ROLES)
     first = MockAnalyzer().analyze(transcript, roles)
     assert first == MockAnalyzer().analyze(transcript, roles)
-    assert first.analysis_type == "mock"
-    assert [topic.topic for topic in first.topics] == ["work"]
-    assert [item.feeling for item in first.topics[0].observations] == ["positive", "negative"]
-    assert [item.supporting_turn_ids for item in first.topics[0].observations] == [["t2"], ["t3"]]
-    assert first.follow_up_questions[0].supporting_turn_ids == ["t2"]
-    assert "Are you angry" not in first.model_dump_json()
+    result = validate_analysis(first, transcript, roles)
+    assert result.analysis_type == "mock"
+    assert [topic.topic for topic in result.topics] == ["work"]
+    assert [item.feeling for item in result.topics[0].observations] == ["happy", "worried"]
+    assert [item.supporting_turn_ids for item in result.topics[0].observations] == [["t2"], ["t3"]]
+    assert result.follow_up_questions[0].supporting_turn_ids == ["t2"]
+    assert "Are you angry" not in result.model_dump_json()
+
+
+def test_mock_can_abstain_and_preserves_uncertain_feeling():
+    roles = SpeakerRoles.model_validate(ROLES)
+    for client_text, expected in (
+        ("I can talk later.", None),
+        ("I was not happy about work.", "unclear"),
+        ("I was happy about work but also worried.", "mixed"),
+        ("No, mostly frustrated about work.", "frustrated"),
+    ):
+        turns = [TRANSCRIPT["turns"][0], {**TRANSCRIPT["turns"][1], "text": client_text}]
+        transcript = Transcript.model_validate({"turns": turns})
+        result = validate_analysis(MockAnalyzer().analyze(transcript, roles), transcript, roles)
+        if expected is None:
+            assert result.evidence_status == "insufficient_evidence"
+            assert result.topics == result.follow_up_questions == []
+        else:
+            assert result.topics[0].observations[0].feeling == expected
 
 
 def test_processor_reads_inputs_and_preserves_results_by_revision(job):
     command, analyzer, fake, processor = job
     key = processor.process(command)
-    assert key == f"jobs/{command.job_id}/analysis/2/mock-v1.json"
+    assert key == f"jobs/{command.job_id}/analysis/2/mock-v2.json"
     assert fake.calls == [
+        ("get", key.replace("mock-v2.json", "mock-v1.json")),
         ("get", key),
         ("get", command.artifacts.transcript),
         ("get", command.artifacts.role_map),
-        ("put", key.replace("mock-v1.json", "provider-call.json")),
+        ("put", key.replace("mock-v2.json", "provider-call.json")),
         ("put", key),
     ]
-    assert json.loads(fake.objects[key])["analysis_type"] == "mock"
+    stored = json.loads(fake.objects[key])
+    assert stored["analysis_type"] == "mock" and stored["schema_version"] == 2
+    assert (
+        "evidence" not in stored
+        and TRANSCRIPT["turns"][1]["text"] not in fake.objects[key].decode()
+    )
     original = fake.objects[key]
     assert processor.process(command) == key
     assert analyzer.analyze.call_count == 1
@@ -154,22 +181,64 @@ def test_processor_reads_inputs_and_preserves_results_by_revision(job):
     assert older != key and fake.objects[key] == original
 
 
+def test_replays_completed_legacy_result_without_reserving_or_rewriting(job):
+    command, analyzer, fake, processor = job
+    key = f"jobs/{command.job_id}/analysis/2/mock-v1.json"
+    original = LegacyAnalysisResult(topics=[], follow_up_questions=[]).model_dump_json().encode()
+    fake.objects[key] = original
+    fake.objects[key.replace("mock-v1.json", "provider-call.json")] = b'{"reserved_calls":1}'
+    assert processor.process(command) == key
+    analyzer.analyze.assert_not_called()
+    assert fake.calls == [("get", key)] and fake.objects[key] == original
+
+
+def test_worker_persists_valid_siblings_from_untrusted_candidates(job):
+    command, analyzer, fake, processor = job
+    analyzer.analyze.return_value = {
+        "schema_version": 1,
+        "findings": [
+            {"topic": "work", "feeling": "happy", "supporting_turn_ids": ["t2"]},
+            {"topic": "work", "feeling": "angry", "supporting_turn_ids": ["t1"]},
+        ],
+        "follow_up_questions": [
+            {
+                "question": "Review the shift?",
+                "reason": "The client mentioned work.",
+                "supporting_turn_ids": ["t2"],
+            },
+            {
+                "question": "What changed?",
+                "reason": "A missing reference.",
+                "supporting_turn_ids": ["missing"],
+            },
+        ],
+    }
+    worker = StageWorker(Stage.ANALYSIS, partial(analysis_artifacts, processor), Queues())
+    consumer, publisher = Mock(), Mock()
+    deliver(worker, command, consumer, publisher)
+    completed = events_on(publisher)[-1]
+    assert completed.kind == "completed"
+    result = json.loads(fake.objects[completed.artifacts.analysis])
+    assert result["topics"][0]["observations"][0]["supporting_turn_ids"] == ["t2"]
+    assert len(result["follow_up_questions"]) == 1
+    assert [item["reason"] for item in result["rejections"]] == ["therapist_turn", "unknown_turn"]
+    consumer.basic_ack.assert_called_once_with(delivery_tag=1)
+
+
 def test_conditional_conflict_preserves_concurrent_result(job, monkeypatch):
     command, _, fake, processor = job
     put = fake.put_object
 
     def concurrent_writer(**kwargs):
-        if kwargs["Key"].endswith("/mock-v1.json"):
+        if kwargs["Key"].endswith("/mock-v2.json"):
             result = json.loads(kwargs["Body"])
-            result["notice"] = "Result already committed by the first delivery."
+            result["topics"][0]["observations"][0]["feeling"] = "relieved"
             fake.objects[kwargs["Key"]] = json.dumps(result).encode()
         return put(**kwargs)
 
     monkeypatch.setattr(fake, "put_object", concurrent_writer)
     key = processor.process(command)
-    assert (
-        json.loads(fake.objects[key])["notice"] == "Result already committed by the first delivery."
-    )
+    assert json.loads(fake.objects[key])["topics"][0]["observations"][0]["feeling"] == "relieved"
 
 
 def test_analysis_retries_storage_without_repeating_provider(job, monkeypatch):
@@ -178,7 +247,7 @@ def test_analysis_retries_storage_without_repeating_provider(job, monkeypatch):
     output_attempts = []
 
     def flaky_result_write(**kwargs):
-        if kwargs["Key"].endswith("/mock-v1.json"):
+        if kwargs["Key"].endswith("/mock-v2.json"):
             output_attempts.append(kwargs["Body"])
             if len(output_attempts) < 3:
                 raise ClientError({"ResponseMetadata": {"HTTPStatusCode": 503}}, "PutObject")
@@ -204,7 +273,7 @@ def test_analysis_budget_survives_unconfirmed_outcomes_and_worker_restart(
     failure = ClientError({"ResponseMetadata": {"HTTPStatusCode": 503}}, "PutObject")
 
     def ambiguous_write(**kwargs):
-        if uncertain == "storage" and kwargs["Key"].endswith("/mock-v1.json"):
+        if uncertain == "storage" and kwargs["Key"].endswith("/mock-v2.json"):
             raise failure
         write(**kwargs)
         if uncertain == "reservation" and kwargs["Key"].endswith("/provider-call.json"):

@@ -176,8 +176,18 @@ def main(video, uneven_video):
                 status["stage_queued_at"]
             )
             result = api.get(f"/jobs/{job}/result").raise_for_status().json()
-            assert result["analysis_type"] == "mock" and result["analyzer_version"] == "mock-v1"
+            assert result["analysis_type"] == "mock" and result["analyzer_version"] == "mock-v2"
+            assert result["schema_version"] == 2 and result["validator_version"] == "evidence-v1"
             assert result["follow_up_questions"][0]["supporting_turn_ids"] == ["turn-0002"]
+            evidence = result["evidence"]["turn-0002"]
+            assert (
+                evidence["quote"] == turns[1]["text"] and evidence["speaker"] == turns[1]["speaker"]
+            )
+            assert (evidence["start_seconds"], evidence["end_seconds"]) == (1, 2)
+            assert evidence["playback_path"] == f"/jobs/{job}/playback?turn_id=turn-0002"
+            assert "X-Amz-Signature" not in json.dumps(result)
+            assert api.get(evidence["playback_path"]).json()["kind"] == "clip"
+            assert api.get(evidence["playback_path"], auth=owners[1]).status_code == 404
             for suffix in ("", "/transcript", "/result"):
                 assert api.get(f"/jobs/{job}{suffix}", auth=owners[1]).status_code == 404
             assert api.put(f"/jobs/{job}/roles", auth=owners[1], json=ROLES).status_code == 404
@@ -194,7 +204,7 @@ def main(video, uneven_video):
         assert api.get(f"/jobs/{invalid}/transcript").status_code == 409
         print("Actual source out-of-bounds: POST 202 -> media/failed (invalid_media_boundaries)")
     print(
-        "Both: POST 202 -> media (r1) -> transcription (r2) -> role_confirmation/waiting (r3) -> analysis/finished (r4), mock-v1"
+        "Both: POST 202 -> media (r1) -> transcription (r2) -> role_confirmation/waiting (r3) -> analysis/finished (r4), mock-v2"
     )
     print(
         "Three traced commands and six applied events per job; repeated roles created one analysis command"

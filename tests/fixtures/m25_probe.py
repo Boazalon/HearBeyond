@@ -115,13 +115,15 @@ def main():
             known_status, known_result = wait_for_result(api, known)
             assert known_status["stage_revision"] == 1
             assert known_result["analysis_type"] == "mock"
-            assert known_result["analyzer_version"] == "mock-v1"
+            assert known_result["schema_version"] == 2
+            assert known_result["analyzer_version"] == "mock-v2"
+            assert known_result["validator_version"] == "evidence-v1"
             observations = known_result["topics"][0]["observations"]
-            assert [item["feeling"] for item in observations] == ["positive", "negative"]
+            assert [item["feeling"] for item in observations] == ["happy", "worried"]
             assert [item["supporting_turn_ids"] for item in observations] == [["t2"], ["t3"]]
             assert known_result["follow_up_questions"][0]["supporting_turn_ids"] == ["t2"]
             print(
-                "Known roles: POST 202 -> analysis/finished (revision 1) -> GET result 200, mock-v1"
+                "Known roles: POST 202 -> analysis/finished (revision 1) -> GET result 200, mock-v2"
             )
             replay_command(channel, queue, known)
 
@@ -138,7 +140,16 @@ def main():
                 roles = api.put(f"/jobs/{unknown}/roles", json=ROLES).raise_for_status().json()
                 assert (roles["stage"], roles["stage_revision"]) == ("analysis", 2)
             unknown_status, unknown_result = wait_for_result(api, unknown)
-            assert unknown_status["stage_revision"] == 2 and unknown_result == known_result
+            assert unknown_status["stage_revision"] == 2
+            assert {
+                field: value for field, value in unknown_result.items() if field != "evidence"
+            } == {field: value for field, value in known_result.items() if field != "evidence"}
+            for job_id, result in [(known, known_result), (unknown, unknown_result)]:
+                assert set(result["evidence"]) == {"t2", "t3"}
+                playback = result["evidence"]["t2"]["playback_path"]
+                assert playback == f"/jobs/{job_id}/playback?turn_id=t2"
+                assert api.get(playback).json()["start_seconds"] == 19
+                assert api.get(playback, auth=owners[1]).status_code == 404
             with closing(
                 sqlite3.connect(f"file:{os.environ['JOB_DB_PATH']}?mode=ro", uri=True)
             ) as connection:

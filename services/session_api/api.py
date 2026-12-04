@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from services.analysis_worker.contracts import AnalysisResult, result_key
 from services.messaging import Duration, FailureReason, Seconds, Stage
 from services.session_api.auth import authenticated_owner
 from services.session_api.contracts import (
@@ -296,4 +297,38 @@ def _confirm_roles(job_id: UUID, request: Request, owner: str, roles: SpeakerRol
 @router.get("/{job_id}/result")
 def get_result(job_id: UUID, request: Request, owner: Owner) -> dict:
     job = request.app.state.jobs.get_job(job_id, owner_id=owner)
-    return _private_artifact(request, job_id, job.artifacts.analysis)
+    stored = _private_artifact(request, job_id, job.artifacts.analysis)
+    if job.artifacts.analysis != result_key(job_id, job.stage_revision):
+        return stored
+
+    try:
+        result = AnalysisResult.model_validate(stored)
+    except ValidationError:
+        raise StorageUnavailable("Stored analysis is unavailable") from None
+    citations = {
+        turn_id
+        for topic in result.topics
+        for observation in topic.observations
+        for turn_id in observation.supporting_turn_ids
+    }
+    citations.update(
+        turn_id
+        for question in result.follow_up_questions
+        for turn_id in question.supporting_turn_ids
+    )
+    evidence = {}
+    if citations:
+        evidence = {
+            turn.id: {
+                "quote": turn.text,
+                "speaker": turn.speaker,
+                "start_seconds": turn.start_seconds,
+                "end_seconds": turn.end_seconds,
+                "playback_path": f"/jobs/{job_id}/playback?turn_id={turn.id}",
+            }
+            for turn in _transcript(request, job).turns
+            if turn.id in citations
+        }
+        if evidence.keys() != citations:
+            raise StorageUnavailable("Stored analysis evidence is unavailable")
+    return {**result.model_dump(mode="json"), "evidence": evidence}
