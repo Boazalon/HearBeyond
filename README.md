@@ -1,6 +1,10 @@
-# Therapy Session Explorer
+# HearBeyond — AI-Powered Therapy Session Analysis
 
-Therapy Session Explorer is a Python backend for reviewing short therapy-session excerpts. It processes uploaded media with FFmpeg and runs media and transcript-only jobs through deterministic mock providers where applicable. The planned analysis workflow connects topics and suggested follow-up questions to the client's words and playback moments.
+*Listen deeper. Understand better.*
+
+HearBeyond is a Python backend for reviewing short therapy-session excerpts. It processes uploaded media with FFmpeg and runs media and transcript-only jobs through deterministic mock providers where applicable. The planned analysis workflow connects topics and suggested follow-up questions to the client's words and playback moments.
+
+Built for **Assignment 2, Exercise 2 — Therapy Session Explorer**.
 
 ## Architecture
 

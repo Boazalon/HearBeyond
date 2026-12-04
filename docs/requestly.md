@@ -1,4 +1,4 @@
-# Requestly walkthrough
+# HearBeyond Requestly walkthrough
 
 Use the local base URL `http://127.0.0.1:8000`. Configure HTTP Basic in Requestly using the values from your local test-user environment file. The placeholders `TEST_USER_1_USERNAME` and `TEST_USER_1_PASSWORD` below refer to local values. Use a separate Requestly environment for user 2. Keep credentials out of exported collections and recordings.
 
