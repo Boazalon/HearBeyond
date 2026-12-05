@@ -59,7 +59,15 @@ Each override requires the same `PROVIDER_EXPERIMENT_ID` and `PROVIDER_EXPERIMEN
 
 Deepgram receives only the derived WAV. OpenRouter and the selected upstream receive turn IDs, assigned roles and transcript text. The request requires structured JSON and a zero-retention route with provider data collection denied. The assignment's course balance and the selected route's eligibility must be checked before an approved run. Keep credentials in a local untracked environment file. [Approved experiment procedure and privacy settings](docs/requestly.md#run-a-later-approved-provider-experiment) · [Provider decision](docs/adr/003-transcript-and-analysis-identity.md#m42-provider-integration)
 
+## Distributed tracing
+
+HearBeyond uses manual OpenTelemetry instrumentation across the four application services. A submission is traced through the SQLite outbox, RabbitMQ, media and transcription workers, and API state updates. Role confirmation starts a linked trace that follows the same job through analysis. The owner-only job status exposes the submission trace ID and current-stage timestamps, queue wait, and processing duration.
+
+Trace export defaults to `off`. Set `HEARBEYOND_TRACES=console` in the local Compose environment and recreate the four application services to inspect the same spans locally. The optional New Relic overlay uses an OTLP Collector with separate egress. The span allowlist contains job UUIDs, stage and outcome labels, cache results, provider names and timings. [Requestly and New Relic walkthrough](docs/requestly.md#trace-the-analysis-queue-wait) · [Tracing decision](docs/adr/004-distributed-tracing.md) · [M6.1 verification](docs/evidence/m6.1/checks.md)
+
 ## Recover and restart
+
+The RabbitMQ readiness check runs as the broker's service user so it can use the Erlang cookie during startup. For an older deployment showing a first-start cookie permission error, bring the same Compose project up again with the same named volumes and verify that RabbitMQ is healthy. [Startup verification](docs/evidence/m6.1/checks.md#release-review)
 
 Use `docker compose stop analysis-worker` to leave the API, media processing, and transcription running. The owner can retrieve the transcript, confirm roles, and see the same job wait at `analysis/waiting`. Use `docker compose start analysis-worker`, then retrieve the result with the original job ID.
 

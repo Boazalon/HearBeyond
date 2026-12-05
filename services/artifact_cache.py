@@ -28,6 +28,7 @@ def owner_scope(owner: str) -> str:
 class ArtifactCache:
     def __init__(self, storage: ArtifactStore, stage: Stage, scope: Digest):
         self.storage = storage
+        self.stage = stage
         self.prefix = f"cache/v{CACHE_VERSION}/{stage.value}/{scope}"
 
     def identity(self, inputs: dict) -> str:

@@ -24,6 +24,7 @@ from services.messaging import (
     WorkerEvent,
 )
 from services.session_api.contracts import SessionSource
+from services.telemetry import current_headers, parent_context, span
 
 SCHEMA = """
 BEGIN IMMEDIATE;
@@ -38,6 +39,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_at TEXT NOT NULL,
     stage_queued_at TEXT,
     stage_started_at TEXT,
+    stage_completed_at TEXT,
+    stage_processing_ms REAL,
     artifacts TEXT NOT NULL,
     failure_reason TEXT,
     traceparent TEXT,
@@ -69,12 +72,13 @@ CREATE TABLE IF NOT EXISTS job_cache (
     job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(job_id),
     payload TEXT NOT NULL
 );
-COMMIT;
 """
 SELECT_JOB = """
-    SELECT jobs.*, session_sources.payload AS source, job_cache.payload AS cache FROM jobs
+    SELECT jobs.*, session_sources.payload AS source, job_cache.payload AS cache,
+        outbox.published_at AS stage_published_at FROM jobs
     LEFT JOIN session_sources USING (job_id)
     LEFT JOIN job_cache USING (job_id)
+    LEFT JOIN outbox ON outbox.job_id = jobs.job_id AND outbox.stage_revision = jobs.stage_revision
 """
 
 
@@ -115,6 +119,9 @@ class Job(BaseModel):
     updated_at: datetime
     stage_queued_at: datetime | None
     stage_started_at: datetime | None = None
+    stage_completed_at: datetime | None = None
+    stage_published_at: datetime | None = None
+    stage_processing_ms: float | None = None
     artifacts: ArtifactRefs
     failure_reason: FailureReason | None = None
     traceparent: str | None = None
@@ -126,6 +133,7 @@ class Job(BaseModel):
 class OutboxEntry:
     command: WorkerCommand
     headers: TraceHeaders
+    queued_at: datetime
 
 
 class JobStore:
@@ -134,6 +142,12 @@ class JobStore:
         database.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as db:
             db.executescript(SCHEMA)
+            columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
+            if "stage_completed_at" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN stage_completed_at TEXT")
+            if "stage_processing_ms" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN stage_processing_ms REAL")
+            db.execute("COMMIT")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, autocommit=True)
@@ -228,7 +242,7 @@ class JobStore:
                 )
             self._save_cache(db, job)
             if stage != Stage.ROLES:
-                self._enqueue(db, job)
+                self._enqueue(db, job, headers or TraceHeaders())
         return job
 
     def get_job(self, job_id: UUID, *, owner_id: str) -> Job:
@@ -245,12 +259,16 @@ class JobStore:
             filters += " AND stage = 'analysis' AND status = 'finished'"
         with closing(self._connect()) as db:
             rows = db.execute(
-                SELECT_JOB + filters + " ORDER BY created_at DESC, job_id LIMIT ? OFFSET ?",
+                SELECT_JOB
+                + filters
+                + " ORDER BY jobs.created_at DESC, jobs.job_id LIMIT ? OFFSET ?",
                 (owner_id, limit, offset),
             ).fetchall()
         return [self._decode(row) for row in rows]
 
-    def confirm_roles(self, job_id: UUID, *, owner_id: str, role_map: str) -> Job:
+    def confirm_roles(
+        self, job_id: UUID, *, owner_id: str, role_map: str, headers: TraceHeaders | None = None
+    ) -> Job:
         if not owner_id:
             raise JobNotFound("Job was not found")
         role_ref = ArtifactRefs(role_map=role_map)
@@ -263,9 +281,11 @@ class JobStore:
             if job.stage != Stage.ROLES or job.status != Status.WAITING:
                 raise InvalidTransition("Job is not waiting for speaker roles")
             artifacts = job.artifacts.model_copy(update={"role_map": role_ref.role_map})
-            return self._advance(db, job, Stage.ANALYSIS, artifacts, datetime.now(UTC))
+            return self._advance(db, job, Stage.ANALYSIS, artifacts, datetime.now(UTC), headers)
 
-    def apply_worker_event(self, event: WorkerEvent) -> bool:
+    def apply_worker_event(
+        self, event: WorkerEvent, *, headers: TraceHeaders | None = None
+    ) -> bool:
         """Return whether this delivery changed the job. Callers ACK after the commit."""
         with self._write() as db:
             key = str(event.message_id)
@@ -283,14 +303,16 @@ class JobStore:
             if event.kind == EventKind.STARTED and job.status == Status.RUNNING:
                 return False
 
-            self._apply_current_event(db, job, event)
+            self._apply_current_event(db, job, event, headers)
             db.execute(
                 "INSERT INTO worker_events (message_id, job_id) VALUES (?, ?)",
                 (key, str(job.job_id)),
             )
         return True
 
-    def _apply_current_event(self, db: sqlite3.Connection, job: Job, event: WorkerEvent) -> None:
+    def _apply_current_event(
+        self, db: sqlite3.Connection, job: Job, event: WorkerEvent, headers: TraceHeaders | None
+    ) -> None:
         now = datetime.now(UTC)
         artifacts = job.artifacts.model_copy(update=event.artifacts.model_dump(exclude_none=True))
         if event.cache_hit is not None:
@@ -318,7 +340,7 @@ class JobStore:
         else:
             if job.stage != Stage.ANALYSIS:
                 next_stage = Stage.TRANSCRIPTION if job.stage == Stage.MEDIA else Stage.ROLES
-                self._advance(db, job, next_stage, artifacts, now)
+                self._advance(db, job, next_stage, artifacts, now, headers)
                 return
             status = Status.FINISHED
 
@@ -329,6 +351,10 @@ class JobStore:
                     "status": status,
                     "updated_at": now,
                     "stage_started_at": started_at,
+                    "stage_completed_at": event.occurred_at
+                    if event.kind != EventKind.STARTED
+                    else None,
+                    "stage_processing_ms": event.processing_ms,
                     "artifacts": artifacts,
                     "failure_reason": event.failure_reason,
                 }
@@ -336,7 +362,13 @@ class JobStore:
         )
 
     def _advance(
-        self, db: sqlite3.Connection, job: Job, stage: Stage, artifacts: ArtifactRefs, now: datetime
+        self,
+        db: sqlite3.Connection,
+        job: Job,
+        stage: Stage,
+        artifacts: ArtifactRefs,
+        now: datetime,
+        headers: TraceHeaders | None,
     ) -> Job:
         updated = job.model_copy(
             update={
@@ -346,21 +378,26 @@ class JobStore:
                 "updated_at": now,
                 "stage_queued_at": None if stage == Stage.ROLES else now,
                 "stage_started_at": None,
+                "stage_completed_at": None,
+                "stage_published_at": None,
+                "stage_processing_ms": None,
                 "artifacts": artifacts,
             }
         )
         self._update(db, updated)
         if stage != Stage.ROLES:
-            self._enqueue(db, updated)
+            if headers is None or headers.traceparent is None:
+                headers = TraceHeaders(traceparent=job.traceparent)
+            self._enqueue(db, updated, headers)
         return updated
 
     @staticmethod
     def _load(db: sqlite3.Connection, job_id: UUID, *, owner_id: str | None = None) -> Job:
         if owner_id is None:
-            row = db.execute(SELECT_JOB + " WHERE job_id = ?", (str(job_id),)).fetchone()
+            row = db.execute(SELECT_JOB + " WHERE jobs.job_id = ?", (str(job_id),)).fetchone()
         else:
             row = db.execute(
-                SELECT_JOB + " WHERE job_id = ? AND owner_id = ?", (str(job_id), owner_id)
+                SELECT_JOB + " WHERE jobs.job_id = ? AND owner_id = ?", (str(job_id), owner_id)
             ).fetchone()
         if row is None:
             raise JobNotFound("Job was not found")
@@ -388,7 +425,8 @@ class JobStore:
             """
             UPDATE jobs SET stage = :stage, status = :status, stage_revision = :stage_revision,
                 updated_at = :updated_at, stage_queued_at = :stage_queued_at,
-                stage_started_at = :stage_started_at, artifacts = :artifacts,
+                stage_started_at = :stage_started_at, stage_completed_at = :stage_completed_at,
+                stage_processing_ms = :stage_processing_ms, artifacts = :artifacts,
                 failure_reason = :failure_reason WHERE job_id = :job_id
             """,
             self._parameters(job),
@@ -407,7 +445,21 @@ class JobStore:
             )
 
     @staticmethod
-    def _enqueue(db: sqlite3.Connection, job: Job) -> None:
+    def _enqueue(db: sqlite3.Connection, job: Job, headers: TraceHeaders) -> None:
+        with span(
+            "outbox.enqueue",
+            parent=parent_context(headers),
+            attributes={
+                "job.id": job.job_id,
+                "job.stage": job.stage,
+                "job.stage.revision": job.stage_revision,
+                "job.stage.queued_at": job.stage_queued_at,
+            },
+        ):
+            JobStore._insert_command(db, job, current_headers(headers))
+
+    @staticmethod
+    def _insert_command(db: sqlite3.Connection, job: Job, headers: TraceHeaders) -> None:
         media_input = None
         cache = {}
         if job.stage == Stage.MEDIA and job.source is not None:
@@ -457,7 +509,7 @@ class JobStore:
                 str(command.job_id),
                 command.stage_revision,
                 command.model_dump_json(exclude_none=True),
-                TraceHeaders(traceparent=job.traceparent).model_dump_json(exclude_none=True),
+                headers.model_dump_json(exclude_none=True),
                 job.updated_at.isoformat(),
             ),
         )
@@ -468,7 +520,7 @@ class JobStore:
         with closing(self._connect()) as db:
             rows = db.execute(
                 """
-                SELECT payload, headers FROM outbox WHERE published_at IS NULL
+                SELECT payload, headers, created_at FROM outbox WHERE published_at IS NULL
                 ORDER BY sequence LIMIT ?
                 """,
                 (limit,),
@@ -477,6 +529,7 @@ class JobStore:
             OutboxEntry(
                 WorkerCommand.model_validate_json(row["payload"]),
                 TraceHeaders.model_validate_json(row["headers"]),
+                datetime.fromisoformat(row["created_at"]),
             )
             for row in rows
         ]

@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from time import sleep
+from uuid import UUID
 
 from services.artifact_cache import ArtifactCache, fingerprint
 from services.messaging import FailureReason
@@ -13,6 +14,7 @@ from services.session_api.storage import (
     InvalidArtifact,
     StorageUnavailable,
 )
+from services.telemetry import annotate, span
 from services.worker_runtime import InvalidWorkInput
 
 STORAGE_ATTEMPTS = 3
@@ -148,6 +150,7 @@ def ensure_cached_provider_artifact[Result](
     ],
     serialize: Callable[[Result], bytes],
     *,
+    job_id: UUID,
     eligible: Callable[[Result], bool] = lambda _: True,
     experiment: ExperimentBudget | None = None,
 ) -> tuple[Result, CacheReceipt | None]:
@@ -165,18 +168,20 @@ def ensure_cached_provider_artifact[Result](
         result, receipt = read_local(key)
     except ArtifactMissing:
         identity, validate_cached, produce = prepare()
-        cached = cache.read(identity)
+        with span("cache.lookup", attributes={"job.id": job_id, "job.stage": cache.stage}):
+            cached = cache.read(identity)
+            if cached is not None:
+                try:
+                    result = validate_cached(cached)
+                except InvalidWorkInput:
+                    cached = None
+            annotate({"job.cache.hit": cached is not None})
         if cached is not None:
-            try:
-                result = validate_cached(cached)
-            except InvalidWorkInput:
-                pass
-            else:
-                body = serialize(result)
-                receipt = CacheReceipt.for_body(identity, True, body)
-                if persist_provider_artifact(storage, key, body, receipt.metadata()):
-                    return result, receipt
-                return read_local(key)
+            body = serialize(result)
+            receipt = CacheReceipt.for_body(identity, True, body)
+            if persist_provider_artifact(storage, key, body, receipt.metadata()):
+                return result, receipt
+            return read_local(key)
 
         def produce_local(reserve):
             result, body = produce(reserve)

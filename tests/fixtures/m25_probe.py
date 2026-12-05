@@ -79,7 +79,7 @@ def replay_command(channel, queue, job_id):
         ).fetchall()
     assert len(rows) == 1
     message_id, payload, headers, published_at = rows[0]
-    assert published_at and json.loads(headers) == {"traceparent": TRACE}
+    assert published_at and json.loads(headers)["traceparent"].split("-")[1] == TRACE.split("-")[1]
     channel.basic_publish(
         exchange="",
         routing_key=queue,

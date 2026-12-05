@@ -16,10 +16,18 @@ from services.session_api.job_store import InvalidTransition, JobNotFound, JobSt
 from services.session_api.rabbitmq import Queues, broker_parameters
 from services.session_api.runtime import Orchestrator
 from services.session_api.storage import ArtifactStore, StorageUnavailable
+from services.telemetry import telemetry_runtime
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    with telemetry_runtime("session-api"):
+        async with application_runtime(app):
+            yield
+
+
+@asynccontextmanager
+async def application_runtime(app: FastAPI):
     database = Path(os.environ.get("JOB_DB_PATH", "local-data/jobs.sqlite3"))
     app.state.users = configured_users()
     app.state.jobs = await run_in_threadpool(JobStore, database)
@@ -42,7 +50,17 @@ async def lifespan(app: FastAPI):
             await run_in_threadpool(app.state.orchestrator.stop)
 
 
-app = FastAPI(title="Therapy Session Explorer", lifespan=lifespan)
+app = FastAPI(
+    title="Therapy Session Explorer",
+    lifespan=lifespan,
+    telemetry={
+        "auto_configure": False,
+        "tracing": False,
+        "operation_spans": False,
+        "metrics": False,
+        "logs": False,
+    },
+)
 app.include_router(router)
 default_openapi = app.openapi
 

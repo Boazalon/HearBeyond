@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from opentelemetry.context import Context
+from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -35,6 +37,7 @@ from services.session_api.storage import (
 from services.session_api.submission import Accepted, BatchResult, role_artifact, submit
 from services.session_api.topic_search import TopicSearchPage, search_job_topic
 from services.session_api.turn_evidence import resolve_evidence
+from services.telemetry import current_headers, queue_wait_ms, read_trace, span, trace_link
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 Owner = Annotated[str, Depends(authenticated_owner)]
@@ -77,7 +80,12 @@ class JobStatus(BaseModel):
     created_at: datetime
     updated_at: datetime
     stage_queued_at: datetime | None
+    stage_published_at: datetime | None
     stage_started_at: datetime | None
+    stage_completed_at: datetime | None
+    stage_queue_wait_ms: float | None
+    stage_processing_ms: float | None
+    submission_trace_id: str | None
     failure_reason: FailureReason | None
     transcript_available: bool
     result_available: bool
@@ -86,8 +94,11 @@ class JobStatus(BaseModel):
 
     @classmethod
     def from_job(cls, job: Job) -> "JobStatus":
+        original = read_trace({"traceparent": job.traceparent}).traceparent
         return cls(
             **job.model_dump(include=set(cls.model_fields)),
+            stage_queue_wait_ms=queue_wait_ms(job.stage_queued_at, job.stage_started_at),
+            submission_trace_id=original.split("-")[1] if original else None,
             transcript_available=job.artifacts.transcript is not None,
             result_available=job.artifacts.analysis is not None,
             transcript_cache_hit=job.cache.transcript_cache_hit if job.cache else None,
@@ -379,6 +390,19 @@ async def confirm_roles(job_id: UUID, request: Request, owner: Owner) -> JobStat
 def _confirm_roles(job_id: UUID, request: Request, owner: str, roles: SpeakerRoles) -> JobStatus:
     store = request.app.state.jobs
     job = store.get_job(job_id, owner_id=owner)
+    original = read_trace({"traceparent": job.traceparent})
+    with span(
+        "session.confirm_roles",
+        kind=SpanKind.SERVER,
+        parent=Context(),
+        links=trace_link(original),
+        attributes={"job.id": job_id, "job.stage": Stage.ROLES},
+    ):
+        return _save_roles(request, job, roles)
+
+
+def _save_roles(request: Request, job: Job, roles: SpeakerRoles) -> JobStatus:
+    job_id = job.job_id
     key, body = role_artifact(job_id, roles)
     if job.stage == Stage.ANALYSIS and job.artifacts.role_map == key:
         return JobStatus.from_job(job)
@@ -390,7 +414,11 @@ def _confirm_roles(job_id: UUID, request: Request, owner: str, roles: SpeakerRol
     if not transcript.contains_roles(roles):
         raise HTTPException(422, "Both speaker labels must exist in the transcript")
     _storage(request).put_json(key, body)
-    return JobStatus.from_job(store.confirm_roles(job_id, owner_id=owner, role_map=key))
+    return JobStatus.from_job(
+        request.app.state.jobs.confirm_roles(
+            job_id, owner_id=job.owner_id, role_map=key, headers=current_headers()
+        )
+    )
 
 
 @router.get("/{job_id}/result")

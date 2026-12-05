@@ -24,6 +24,7 @@ from services.provider_artifact import (
 from services.provider_http import InvalidProviderResponse
 from services.session_api.contracts import SpeakerRoles, StoredTranscript
 from services.session_api.storage import ArtifactMissing, ArtifactStore, InvalidArtifact
+from services.telemetry import span
 from services.worker_runtime import InvalidWorkInput, WorkResult
 
 
@@ -69,7 +70,7 @@ class AnalysisProcessor:
             self.storage,
             key,
             lambda artifact_key: self._read_result(artifact_key, AnalysisResult),
-            lambda reserve: self._analyze(*self._inputs(command), reserve),
+            lambda reserve: self._analyze(command, *self._inputs(command), reserve),
             experiment=self.experiment,
         )
         return WorkResult({"analysis": key})
@@ -114,7 +115,7 @@ class AnalysisProcessor:
             return (
                 identity,
                 validate_cached,
-                lambda reserve: self._analyze(transcript, roles, reserve),
+                lambda reserve: self._analyze(command, transcript, roles, reserve),
             )
 
         _, receipt = ensure_cached_provider_artifact(
@@ -123,6 +124,7 @@ class AnalysisProcessor:
             lambda body: self._validate_result(body, AnalysisResult),
             prepare,
             _serialize_result,
+            job_id=command.job_id,
             experiment=self.experiment,
         )
         return WorkResult({"analysis": key}, cache_hit=receipt.hit if receipt else None)
@@ -140,10 +142,23 @@ class AnalysisProcessor:
         return transcript, roles
 
     def _analyze(
-        self, transcript: StoredTranscript, roles: SpeakerRoles, reserve: Callable[[], None]
+        self,
+        command: WorkerCommand,
+        transcript: StoredTranscript,
+        roles: SpeakerRoles,
+        reserve: Callable[[], None],
     ) -> tuple[AnalysisResult, bytes]:
         reserve()
-        raw = self.analyzer.analyze(transcript, roles)
+        with span(
+            "provider.analyze",
+            attributes={
+                "job.id": command.job_id,
+                "job.stage": command.stage,
+                "job.stage.revision": command.stage_revision,
+                "job.provider": "mock" if self.provenance is None else "openrouter",
+            },
+        ):
+            raw = self.analyzer.analyze(transcript, roles)
         try:
             result = validate_analysis(raw, transcript, roles, provenance=self.provenance)
         except ValidationError:

@@ -159,7 +159,7 @@ def main():
         with pika.BlockingConnection(broker_parameters()) as broker:
             media, props = receive_command(broker, queues.command(Stage.MEDIA), media_id)
             assert media.media_input.start_seconds == 0
-            assert props.headers["traceparent"] == traceparent
+            assert props.headers["traceparent"].split("-")[1] == traceparent.split("-")[1]
             stored = storage.client.head_object(
                 Bucket=storage.bucket, Key=media.artifacts.source_media
             )
@@ -228,7 +228,9 @@ def main():
                 assert role_response.json()["stage"] == "analysis"
                 assert api.put(f"/jobs/{media_id}/roles", json=ROLES).status_code == 200
                 analysis, props = receive_command(broker, queues.command(Stage.ANALYSIS), media_id)
-                assert analysis.stage_revision == 4 and props.headers["traceparent"] == traceparent
+                assert analysis.stage_revision == 4
+                assert props.headers["traceparent"].split("-")[1] != traceparent.split("-")[1]
+                assert role_response.json()["submission_trace_id"] == traceparent.split("-")[1]
                 publish_fictional(events, queues.events, media_id, "analysis", 4, kind="started")
                 wait_for(lambda: api.get(f"/jobs/{media_id}").json()["status"] == "running")
                 running = api.get(f"/jobs/{media_id}").json()

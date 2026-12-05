@@ -3,11 +3,20 @@ import sqlite3
 from threading import Event, Thread
 
 import pika
+from opentelemetry.trace import SpanKind
 from pydantic import ValidationError
 
-from services.messaging import WorkerEvent
+from services.messaging import EventKind, WorkerEvent
 from services.session_api.job_store import InvalidTransition, JobNotFound, JobStore
 from services.session_api.rabbitmq import Queues, confirmed_publisher, publish_pending
+from services.telemetry import (
+    annotate,
+    current_headers,
+    parent_context,
+    processing_header_ms,
+    read_trace,
+    span,
+)
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +62,30 @@ class Orchestrator:
                 raise InvalidTransition("Artifact key is outside the job namespace")
             if properties.message_id is not None and properties.message_id != str(event.message_id):
                 raise InvalidTransition("Event message IDs disagree")
-            self.store.apply_worker_event(event)
+            wire = properties.headers or {}
+            headers = read_trace(wire)
+            processing_ms = processing_header_ms(wire)
+            if processing_ms is not None and event.kind != EventKind.STARTED:
+                event = event.model_copy(update={"processing_ms": processing_ms})
+            with span(
+                "session.apply_worker_event",
+                kind=SpanKind.CONSUMER,
+                parent=parent_context(headers),
+                attributes={
+                    "job.id": event.job_id,
+                    "job.stage": event.stage,
+                    "job.stage.revision": event.stage_revision,
+                    "job.outcome": event.kind,
+                    "job.cache.hit": event.cache_hit,
+                    "job.stage.started_at": event.occurred_at if event.kind == "started" else None,
+                    "job.stage.completed_at": event.occurred_at
+                    if event.kind != "started"
+                    else None,
+                    "job.stage.processing_ms": event.processing_ms,
+                },
+            ):
+                applied = self.store.apply_worker_event(event, headers=current_headers(headers))
+                annotate({"job.stage.applied": applied})
         except (InvalidTransition, JobNotFound):
             log.warning("Rejected an invalid worker event")
             channel.basic_reject(delivery_tag=method.delivery_tag, requeue=False)

@@ -1,0 +1,27 @@
+services:
+  session-api:
+    environment: {HEARBEYOND_TRACES: otlp}
+    networks: [telemetry-ingress]
+  media-worker:
+    environment: {HEARBEYOND_TRACES: otlp}
+    networks: [telemetry-ingress]
+  transcription-worker:
+    environment: {HEARBEYOND_TRACES: otlp}
+    networks: [telemetry-ingress]
+  analysis-worker:
+    environment: {HEARBEYOND_TRACES: otlp}
+    networks: [telemetry-ingress]
+  otel-collector:
+    image: otel/opentelemetry-collector:0.165.0@sha256:34b24b740c3c88d3467740e8642a397c13898ef76d7295c5425164c482ed1b73
+    command: ["--config=/etc/otelcol/hearbeyond.yaml"]
+    environment:
+      NEW_RELIC_OTLP_HOST: "${NEW_RELIC_OTLP_HOST:?Set the New Relic OTLP hostname for the account}"
+      NEW_RELIC_LICENSE_KEY: "${NEW_RELIC_LICENSE_KEY:?Set the New Relic ingest license key}"
+    volumes:
+      - ./observability/newrelic.yaml:/etc/otelcol/hearbeyond.yaml:ro
+    networks: [telemetry-ingress, telemetry-egress]
+
+networks:
+  telemetry-ingress:
+    internal: true
+  telemetry-egress:

@@ -41,3 +41,9 @@ All three consumers now use the same Pika loop. One thread owns the connection, 
 ## M3.3 runtime supervision
 
 Recoverable broker, I/O, and SQLite errors close the connection and retry with backoff. An unexpected loop exception closes the connection, leaves the failed event unacknowledged, and logs a fixed message. When the configured thread has exited, `/health` responds with HTTP 503 and `broker_ready: false`. Restart the API service to resume an unexpectedly terminated loop. A temporary broker outage still shows `broker_ready: false` while the live loop recovers. Retrying arbitrary exceptions automatically could loop on the same permanent fault. [M3.3 verification](../evidence/m3.3/checks.md)
+
+## M6.1 trace context
+
+The API retains the original submission context in SQLite and stores each command's enqueue span in the outbox. Role confirmation starts a linked trace, and its analysis command follows that trace. The existing broker confirm and acknowledgment rules apply independently of telemetry export. [ADR 004](004-distributed-tracing.md)
+
+Run the RabbitMQ readiness probe as the broker's service user. Its Erlang CLI can create the shared cookie when probed during startup. Running the CLI as root can leave that cookie unreadable by the broker. Keep the existing authenticated listener check and the Compose health dependency. [Startup investigation](../evidence/m6.1/checks.md#release-review)

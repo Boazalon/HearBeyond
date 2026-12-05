@@ -169,6 +169,7 @@ class WorkerEvent(WorkerMessage):
     failure_reason: FailureReason | None = None
     cache_hit: bool | None = None
     transcript_identity: Digest | None = None
+    processing_ms: Seconds | None = None
 
     @field_validator("occurred_at")
     @classmethod
@@ -180,6 +181,8 @@ class WorkerEvent(WorkerMessage):
 
     @model_validator(mode="after")
     def require_stage_outputs(self) -> Self:
+        if self.kind == EventKind.STARTED and self.processing_ms is not None:
+            raise ValueError("Processing duration belongs only on terminal events")
         expected = RESULT_ARTIFACTS[self.stage] if self.kind == EventKind.COMPLETED else set()
         if self.failure_reason == FailureReason.INSUFFICIENT_SPEAKERS:
             if self.stage != Stage.TRANSCRIPTION:

@@ -136,6 +136,7 @@ def test_rabbitmq_durable_topology_and_confirmed_outbox_publish() -> None:
             "artifact_cache.py",
             "broker.py",
             "messaging.py",
+            "telemetry.py",
             "session_api/contracts.py",
             "session_api/job_store.py",
             "session_api/rabbitmq.py",
@@ -204,7 +205,9 @@ def test_rabbitmq_durable_topology_and_confirmed_outbox_publish() -> None:
 
             delivery, props, body = channel.basic_get(queues.command(Stage.MEDIA), auto_ack=False)
             assert props.delivery_mode == 2 and props.message_id == str(original.command.message_id)
-            assert props.headers == headers.model_dump(exclude_none=True)
+            assert props.headers["traceparent"] == headers.traceparent
+            assert props.headers["x-hearbeyond-queued-at"] == original.queued_at.isoformat()
+            assert props.headers["x-hearbeyond-sent-at"] >= props.headers["x-hearbeyond-queued-at"]
             assert WorkerCommand.model_validate_json(body) == original.command
             channel.basic_ack(delivery.delivery_tag)
         print("Confirmed persistent publish kept its message ID and trace header")

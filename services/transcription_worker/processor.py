@@ -28,6 +28,7 @@ from services.session_api.storage import (
     ArtifactStore,
     InvalidArtifact,
 )
+from services.telemetry import span
 from services.transcription_worker.provider import TranscriptionProvider
 from services.worker_runtime import InvalidWorkInput, TransientWorkError, WorkResult
 
@@ -84,7 +85,7 @@ class TranscriptionProcessor:
 
         def produce(reserve):
             with self._audio(source) as (path, duration):
-                return self._transcribe(path, duration, reserve)
+                return self._transcribe(command, path, duration, reserve)
 
         transcript = ensure_provider_artifact(
             self.storage, key, self._read_transcript, produce, experiment=self.experiment
@@ -127,7 +128,7 @@ class TranscriptionProcessor:
                     return transcript
 
                 def produce(reserve):
-                    transcript, body = self._transcribe(path, duration, reserve)
+                    transcript, body = self._transcribe(command, path, duration, reserve)
                     self._check_provider_transcript(transcript, duration, settings)
                     return transcript, body
 
@@ -139,6 +140,7 @@ class TranscriptionProcessor:
                 self._validate_transcript,
                 prepare,
                 lambda transcript: transcript.model_dump_json(exclude_none=True).encode(),
+                job_id=command.job_id,
                 eligible=Transcript.has_distinct_speakers,
                 experiment=self.experiment,
             )
@@ -188,11 +190,20 @@ class TranscriptionProcessor:
             raise TransientWorkError("Temporary transcription files are unavailable") from None
 
     def _transcribe(
-        self, path: Path, duration: float, reserve: Callable[[], None]
+        self, command: WorkerCommand, path: Path, duration: float, reserve: Callable[[], None]
     ) -> tuple[StoredTranscript, bytes]:
         reserve()
         # Re-validate the serialization at the provider boundary.
-        body = self.provider.transcribe(path, duration).model_dump_json().encode()
+        with span(
+            "provider.transcribe",
+            attributes={
+                "job.id": command.job_id,
+                "job.stage": command.stage,
+                "job.stage.revision": command.stage_revision,
+                "job.provider": "mock" if self.experiment is None else "deepgram",
+            },
+        ):
+            body = self.provider.transcribe(path, duration).model_dump_json().encode()
         if len(body) > MAX_ARTIFACT_JSON:
             raise InvalidWorkInput("Normalized transcript is too large")
         try:

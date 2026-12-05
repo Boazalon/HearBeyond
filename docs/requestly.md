@@ -200,6 +200,50 @@ RUN_M32_RUNTIME=1 uv run --locked pytest -q -s tests/test_compose_recovery.py
 
 Wait until all six services are healthy before running the tests. The first test stops and starts the analysis worker. The second completes a job, queues another, and runs `docker compose down` with the queued job still waiting. It starts Compose with `--scale analysis-worker=0` so it can inspect the restored message before any consumer processes it. The probe requeues its read of the message. The test then starts all services and verifies that the queued job finishes. Both tests create synthetic jobs in the test volumes. [M3.2 verification](evidence/m3.2/checks.md)
 
+## Trace the analysis queue wait
+
+1. Rehearse in a separate Compose project with mock providers and synthetic media. Set `HEARBEYOND_TRACES=console` in the project's local environment, run `docker compose up --build -d`, then stop analysis with `docker compose stop analysis-worker`.
+2. In Requestly as the owner, submit a media excerpt, open `GET /jobs/<job_id>` and wait for `role_confirmation/waiting`. Open `GET /jobs/<job_id>/transcript` and send `PUT /jobs/<job_id>/roles`. Keep the same ID for the rest of the walkthrough.
+3. In `GET /jobs/<job_id>`, show `analysis/waiting` and `stage_queued_at`. Once the outbox confirms publication, `stage_published_at` appears. `stage_started_at` and `stage_queue_wait_ms` are still empty.
+4. Run `docker compose start analysis-worker`. Wait for `analysis/finished` on the same job. Compare `stage_started_at` and `stage_queued_at`. The difference is `stage_queue_wait_ms`. `stage_processing_ms` is the final attempt's processing time from a monotonic clock and `stage_completed_at` is the terminal worker timestamp. The first worker claim and final attempt duration can refer to different attempts. Previous stages and individual retries appear in the traces.
+5. Read the local JSON spans for that ID. Start with `session.submit_item`, follow the media and transcription branches, then follow the link from `session.confirm_roles` back to the submission. The analysis queue and worker spans descend from role confirmation. Resubmit with identical media, excerpt settings and roles under the same owner. The new job's `cache.lookup` spans show both hits.
+
+```sh
+docker compose logs --no-color --no-log-prefix \
+  session-api media-worker transcription-worker analysis-worker |
+  jq -R --arg job '<job_id>' 'fromjson? | select(.attributes["job.id"] == $job)'
+```
+
+Run the automated rehearsal in a dedicated `therapy-m61-*` project with unused loopback ports, `HEARBEYOND_TRACES=console` and only the base mock stack. The test stops analysis, submits from both test users, restarts the API, and resumes analysis. [Commands and results](evidence/m6.1/checks.md)
+
+### Send traces to New Relic after approval
+
+Use a separate free New Relic course account. After approval for external telemetry, get an ingest license key in that account and set it locally in the isolated project's untracked environment file. If the account setup requires a credit card, stop and contact the instructor. Keep the key out of Requestly, recordings, source control and shell output. Choose the ingest hostname for the account's data region. The Collector uses HTTPS on port 443 and appends `/v1/traces`. [New Relic regional endpoints and license key](https://docs.newrelic.com/docs/opentelemetry/best-practices/opentelemetry-otlp/)
+
+```dotenv
+NEW_RELIC_OTLP_HOST=otlp.nr-data.net
+NEW_RELIC_LICENSE_KEY=
+```
+
+Use `otlp.eu01.nr-data.net` for EU or `otlp.jp.nr-data.net` for Japan. The Collector needs DNS and outbound HTTPS on port 443 to that host. Enter the ingest license key in the local demo env file and keep that file readable only by you. Use the same Compose project, env file and file list throughout the demonstration. Use synthetic input and the two mock providers for the first telemetry pilot.
+
+```sh
+docker compose --env-file /path/to/local-demo.env -p therapy-m61-demo \
+  -f compose.yaml -f compose.newrelic.yaml config --quiet
+docker compose --env-file /path/to/local-demo.env -p therapy-m61-demo \
+  -f compose.yaml -f compose.newrelic.yaml up --build -d --wait --wait-timeout 90
+```
+
+Repeat the queue-wait walkthrough with this Compose file list. Use Query Builder in New Relic and copy only the job ID from Requestly.
+
+```sql
+FROM Span SELECT * WHERE `job.id` = '<job_id>' SINCE 30 minutes ago LIMIT MAX
+```
+
+Open the results for both `trace.id` values. Use `submission_trace_id` from Requestly to identify the submission trace. The other trace starts at `session.confirm_roles` and includes the analysis spans. On `worker.receive_command` for `job.stage = 'analysis'`, compare `job.stage.queued_at`, `messaging.message.sent_at`, `job.stage.started_at`, and `job.stage.queue_wait_ms` against Requestly. Use `rabbitmq.publish_command` to see broker confirmation timing and `worker.process_stage` to see processing. Job ID search correlates the two traces regardless of how the UI renders span links. [New Relic span queries](https://docs.newrelic.com/docs/opentelemetry/integrations/nginx/find-and-query-your-data/)
+
+When the experiment ends, stop the isolated overlay stack with `docker compose` using that same project, env file and file list, followed by `stop`. Use the base configuration with `HEARBEYOND_TRACES=off` for ordinary operation.
+
 ## Run a later approved provider experiment
 
 1. Obtain explicit approval for the specific input, providers and call count before enabling either override. Start with one short, consented fictional role-play clip with two speakers. Obtain the required permissions before submitting any course excerpt, including permission to send its audio and transcript to the selected services. Confirm the Deepgram free account has enough quota and that the Model Improvement Program opt-out is available on the selected plan. Stop and contact the course instructor if a service requires a payment card or the course balance is low. [Deepgram data handling](https://developers.deepgram.com/trust-security/your-data)

@@ -4,6 +4,7 @@ import shutil
 import struct
 import subprocess
 import wave
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -642,7 +643,9 @@ def test_transcription_worker_rejects_poison_then_retries_and_confirms_before_ac
     handle(body)
     retry = publisher.basic_publish.call_args.kwargs
     assert retry["routing_key"] == queues.command(Stage.TRANSCRIPTION)
-    assert retry["properties"].headers == {"traceparent": TRACE, "x-transcription-attempt": 2}
+    headers = retry["properties"].headers
+    assert headers["traceparent"] == TRACE and headers["x-transcription-attempt"] == 2
+    assert datetime.fromisoformat(headers["x-hearbeyond-sent-at"]).tzinfo is UTC
     assert retry["mandatory"] and retry["properties"].delivery_mode == 2 and retry["body"] == body
     consumer.basic_ack.assert_not_called()
 

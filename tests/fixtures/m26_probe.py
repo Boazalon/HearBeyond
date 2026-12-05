@@ -102,10 +102,10 @@ def verify_messages(job, kind, offset):
         (Stage.TRANSCRIPTION, 2),
         (Stage.ANALYSIS, 4),
     ]
-    assert all(
-        published and json.loads(headers) == {"traceparent": TRACE}
-        for _, headers, published in rows
-    )
+    assert all(published for _, _, published in rows)
+    traces = [json.loads(headers)["traceparent"].split("-")[1] for _, headers, _ in rows]
+    assert traces[:2] == [TRACE.split("-")[1]] * 2
+    assert traces[-1] != traces[0]  # Analysis starts in the linked role-confirmation trace.
     media_input = commands[0].media_input
     assert media_input.kind == kind and media_input.start_seconds == (
         offset if kind == "full_media" else 0

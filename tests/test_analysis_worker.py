@@ -1,6 +1,7 @@
 import io
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from functools import partial
 from threading import Event
 from types import SimpleNamespace
@@ -575,7 +576,9 @@ def test_transient_failure_transfers_persistent_retry_before_disposition(job):
     assert combined.mock_calls[-2][0] == "publisher.basic_publish"
     retry = calls[-1].kwargs
     assert retry["routing_key"] == worker.queues.command(command.stage)
-    assert retry["properties"].headers == {"traceparent": TRACE, ATTEMPT_HEADER: 2}
+    headers = retry["properties"].headers
+    assert headers["traceparent"] == TRACE and headers[ATTEMPT_HEADER] == 2
+    assert datetime.fromisoformat(headers["x-hearbeyond-sent-at"]).tzinfo is UTC
     assert WorkerCommand.model_validate_json(retry["body"]) == command
     assert retry["mandatory"] and retry["properties"].delivery_mode == 2
     combined.consumer.basic_ack.assert_not_called()

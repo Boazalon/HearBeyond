@@ -135,6 +135,11 @@ def waiting_command(api, job):
             )
         )
         if command:
+            # The first status read can race the outbox confirm. Compare confirmed snapshots.
+            waiting = api.get(f"/jobs/{job}").raise_for_status().json()
+            assert datetime.fromisoformat(waiting["stage_published_at"]) == datetime.fromisoformat(
+                command["analysis_published_at"]
+            )
             print(
                 f"{now()} job={job} analysis/waiting r4; result GET=409; queued={waiting['stage_queued_at']}"
             )

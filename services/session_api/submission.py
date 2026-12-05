@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
+from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -26,6 +27,7 @@ from services.session_api.contracts import (
 )
 from services.session_api.job_store import JobCache, JobStore
 from services.session_api.storage import ArtifactStore, StorageUnavailable
+from services.telemetry import annotate, current_headers, parent_context, read_trace, span
 
 MAX_FILE = 50 * 1024 * 1024
 MAX_REQUEST = 64 * 1024 * 1024
@@ -184,41 +186,50 @@ def _intake(
 
         job_id = uuid4()
         try:
-            if storage is None:
-                raise StorageUnavailable("Artifact storage is unavailable")
-            if isinstance(item, TranscriptSession):
-                transcript = f"jobs/{job_id}/transcript.json"
-                cache, body = _uploaded_transcript_cache(storage, owner, item)
-                storage.put_json(transcript, body)
-                role_map = None
-                if item.roles is not None:
-                    role_map, roles = role_artifact(job_id, item.roles)
-                    storage.put_json(role_map, roles)
-                store.create_transcript_job(
-                    owner,
-                    item.title,
-                    transcript,
-                    role_map=role_map,
-                    headers=headers,
-                    source=item.source(),
-                    job_id=job_id,
-                    cache=cache,
-                )
-            else:
-                assert upload is not None and content_type is not None and upload.size is not None
-                key = f"jobs/{job_id}/source"
-                media_fingerprint = file_digest(upload.file, "sha256").hexdigest()
-                upload.file.seek(0)
-                storage.put(key, upload.file, content_type, upload.size)
-                store.create_media_job(
-                    owner,
-                    item.title,
-                    key,
-                    headers=headers,
-                    source=item.source(),
-                    job_id=job_id,
-                    media_fingerprint=media_fingerprint,
-                )
+            with span("session.submit_item", attributes={"job.id": job_id}):
+                if storage is None:
+                    raise StorageUnavailable("Artifact storage is unavailable")
+                trace_headers = current_headers(headers)
+                if isinstance(item, TranscriptSession):
+                    transcript = f"jobs/{job_id}/transcript.json"
+                    with span(
+                        "cache.uploaded_transcript",
+                        attributes={"job.id": job_id, "job.stage": Stage.TRANSCRIPTION},
+                    ):
+                        cache, body = _uploaded_transcript_cache(storage, owner, item)
+                        annotate({"job.cache.hit": cache.transcript_cache_hit})
+                    storage.put_json(transcript, body)
+                    role_map = None
+                    if item.roles is not None:
+                        role_map, roles = role_artifact(job_id, item.roles)
+                        storage.put_json(role_map, roles)
+                    store.create_transcript_job(
+                        owner,
+                        item.title,
+                        transcript,
+                        role_map=role_map,
+                        headers=trace_headers,
+                        source=item.source(),
+                        job_id=job_id,
+                        cache=cache,
+                    )
+                else:
+                    assert (
+                        upload is not None and content_type is not None and upload.size is not None
+                    )
+                    key = f"jobs/{job_id}/source"
+                    media_fingerprint = file_digest(upload.file, "sha256").hexdigest()
+                    upload.file.seek(0)
+                    storage.put(key, upload.file, content_type, upload.size)
+                    store.create_media_job(
+                        owner,
+                        item.title,
+                        key,
+                        headers=trace_headers,
+                        source=item.source(),
+                        job_id=job_id,
+                        media_fingerprint=media_fingerprint,
+                    )
         except (StorageUnavailable, sqlite3.Error, OSError):
             results.append(
                 Rejected(
@@ -233,6 +244,12 @@ def _intake(
 
 
 async def submit(request: Request, owner: str) -> BatchResult:
+    headers = read_trace(request.headers)
+    with span("session.submit", kind=SpanKind.SERVER, parent=parent_context(headers)):
+        return await _submit(request, owner, headers)
+
+
+async def _submit(request: Request, owner: str, headers: TraceHeaders) -> BatchResult:
     media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if media_type not in {"application/json", "multipart/form-data"}:
         raise HTTPException(415, "Use application/json or multipart/form-data")
@@ -253,10 +270,6 @@ async def submit(request: Request, owner: str) -> BatchResult:
         return message
 
     bounded = Request(request.scope, bounded_receive)
-    try:
-        headers = TraceHeaders(traceparent=request.headers.get("traceparent"))
-    except ValidationError:
-        headers = TraceHeaders()
     args = (request.app.state.jobs, request.app.state.storage, owner)
     if media_type == "application/json":
         return await run_in_threadpool(_intake, *args, _manifest(await bounded.body()), {}, headers)

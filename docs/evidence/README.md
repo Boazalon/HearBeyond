@@ -13,5 +13,6 @@ Keep milestone evidence in a separate folder under this directory. Include the d
 - [M4.1 — Structured analysis and evidence validation](m4.1/checks.md) records the fictional citation demo, worker integration, provenance and playback checks.
 - [M4.2 — Provider integration](m4.2/checks.md) records mocked provider responses, credential scoping, concurrent SeaweedFS reservations and recovery.
 - [M4.3 — Topic search](m4.3/checks.md) records bounded owner-scoped lookup, legacy citation validation, and synthetic playback.
+- [M6.1 — Distributed observability](m6.1/checks.md) records synthetic traces, worker pause timing, exporter privacy and offline configuration verification.
 
 Use fictional fixture IDs or public source references. Keep secrets, private media links, sensitive provider payloads, recordings, and real transcripts out of shared evidence. See the [demo checklist](../demo-checklist.md) for the official video items supported by each run.
