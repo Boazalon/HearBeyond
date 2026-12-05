@@ -277,3 +277,42 @@ docker compose logs --no-color analysis-worker 2>&1 | awk '/Invoked mock analysi
 6. Run `docker compose down` followed by `docker compose up -d --wait` under the same project. Retrieve the earlier result and submit the same media again as user 1 with the default roles. Show both hits and zero invocations in the restarted workers.
 
 The automated equivalent uses a dedicated `therapy-m51-*` project with `RABBITMQ_NAMESPACE=m51-verification`, empty prompt addendum, and non-default loopback ports. Run `RUN_M51_RUNTIME=1 uv run --locked pytest -q -s tests/test_compose_cache.py` while it is healthy. The test recreates the analysis worker for the prompt check and performs a normal Compose down/up. [M5.1 evidence](evidence/m5.1/checks.md)
+
+## Prepare a Next Session Brief
+
+Start the base mock Compose stack. In Requestly use the Auth tab to set Basic Auth for test user 1. Send `POST /jobs` with `Content-Type: application/json` and these two fictional sessions. Both have known roles, so they enter analysis immediately.
+
+```json
+{
+  "sessions": [
+    {
+      "kind": "transcript", "title": "Fictional morning shift",
+      "source_url": "https://youtu.be/Fiction1234", "source_start_seconds": 18, "duration_seconds": 4,
+      "roles": {"client": "visitor", "therapist": "guide"},
+      "transcript": {"turns": [
+        {"id": "t1", "speaker": "guide", "text": "How was your day?", "start_seconds": 0, "end_seconds": 1},
+        {"id": "t2", "speaker": "visitor", "text": "I felt happy at work.", "start_seconds": 1, "end_seconds": 2},
+        {"id": "t3", "speaker": "visitor", "text": "I worried about work near closing.", "start_seconds": 2, "end_seconds": 3},
+        {"id": "t4", "speaker": "visitor", "text": "I felt calm before bed.", "start_seconds": 3, "end_seconds": 4}
+      ]}
+    },
+    {
+      "kind": "transcript", "title": "Fictional weekend shift",
+      "source_url": "https://youtu.be/Fiction1234", "source_start_seconds": 42, "duration_seconds": 2,
+      "roles": {"client": "visitor", "therapist": "guide"},
+      "transcript": {"turns": [
+        {"id": "t1", "speaker": "guide", "text": "How was the shift?", "start_seconds": 0, "end_seconds": 1},
+        {"id": "t2", "speaker": "visitor", "text": "I felt relieved and worried about work.", "start_seconds": 1, "end_seconds": 2}
+      ]}
+    }
+  ]
+}
+```
+
+1. Save the two job IDs from the `202` response. Poll `GET /jobs/<id>` until both show `analysis/finished`. Record the [mock call counters](#demonstrate-cross-submission-caching).
+2. Send `POST /jobs/next-session-brief` as user 1 with a JSON body such as `{"job_ids":["<morning-id>","<weekend-id>","<morning-id>"]}`. Substitute the actual IDs. The `200` response lists both titles once. Under `recurring_topics`, `work` has `session_count: 2`, with `happy` and `worried` at excerpt seconds 1 and 2 in the morning session, and `mixed` at excerpt second 1 in the weekend session. Under `single_session_topics`, `sleep` has count 1. The counts apply to the excerpts selected in this request.
+3. Pick a `key_moments` entry. Use its `job_id` to find the matching session and its `turn_id` to find that session's `evidence` entry. Send the evidence's `playback_path` with user 1's credentials. The morning `t2` and weekend `t2` resolve to source seconds 19 and 43 respectively. These fictional YouTube URLs are for timestamp checks. For actual local audio playback, use the [synthetic WAV submission and roles](#exercise-both-media-paths) as one of the selected jobs and keep the signed URL hidden.
+4. Show `follow_up_questions`. The shared mock work question appears once with its original reason and source ID. A question's evidence is in that session's map under its `supporting_turn_ids`. Send the brief again and compare the counters. They stay unchanged.
+5. Switch to user 2 and send the same brief request and one user 1 playback path. Both return `404`. Switching back to user 1 and selecting a job still waiting for role confirmation gives `409`.
+
+The brief supports preparation using the selected records. Different session titles or shared topics do not establish a shared client identity. [Automated verification](evidence/m5.2/checks.md)

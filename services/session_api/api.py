@@ -21,6 +21,11 @@ from services.session_api.contracts import (
     TurnId,
 )
 from services.session_api.job_store import InvalidTransition, Job, Status
+from services.session_api.session_prep import (
+    BriefSelection,
+    NextSessionBrief,
+    build_next_session_brief,
+)
 from services.session_api.storage import (
     ArtifactMissing,
     ArtifactStore,
@@ -35,6 +40,7 @@ router = APIRouter(prefix="/jobs", tags=["Jobs"])
 Owner = Annotated[str, Depends(authenticated_owner)]
 TopicQuery = Annotated[str, Query(min_length=1, max_length=160)]
 MAX_ROLE_BODY = 4096
+MAX_BRIEF_BODY = 4096
 SUBMISSION_SCHEMA = {
     "oneOf": [
         {"$ref": "#/components/schemas/TranscriptSession"},
@@ -177,6 +183,51 @@ def search_topics(
 @router.get("/{job_id}")
 def get_job(job_id: UUID, request: Request, owner: Owner) -> JobStatus:
     return JobStatus.from_job(request.app.state.jobs.get_job(job_id, owner_id=owner))
+
+
+@router.post(
+    "/next-session-brief",
+    responses={
+        401: {"description": "Authentication required"},
+        404: {"description": "A selected job is unavailable to the owner"},
+        409: {"description": "A selected job has no completed analysis"},
+        413: {"description": "Selection exceeds 4 KiB"},
+        415: {"description": "Expected an application/json request"},
+        422: {"description": "Invalid session selection"},
+        503: {"description": "Required stored artifacts are unavailable"},
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": BriefSelection.model_json_schema()}},
+        }
+    },
+)
+async def next_session_brief(request: Request, owner: Owner) -> NextSessionBrief:
+    """Prepare a brief from explicitly selected, completed jobs owned by the caller."""
+    if (
+        request.headers.get("content-type", "").partition(";")[0].strip().lower()
+        != "application/json"
+    ):
+        raise HTTPException(415, "Use application/json")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_BRIEF_BODY:
+            raise HTTPException(413, "Selection exceeds 4 KiB")
+        body.extend(chunk)
+    try:
+        selection = BriefSelection.model_validate_json(body)
+    except ValidationError:
+        raise HTTPException(422, "Invalid session selection") from None
+    return await run_in_threadpool(_prepare_brief, request, owner, selection)
+
+
+def _prepare_brief(request: Request, owner: str, selection: BriefSelection) -> NextSessionBrief:
+    store = request.app.state.jobs
+    jobs = [store.get_job(job_id, owner_id=owner) for job_id in dict.fromkeys(selection.job_ids)]
+    if any(job.stage != Stage.ANALYSIS or job.status != Status.FINISHED for job in jobs):
+        raise HTTPException(409, "Every selected session must have completed analysis")
+    return build_next_session_brief(_storage(request), jobs)
 
 
 def _storage(request: Request) -> ArtifactStore:

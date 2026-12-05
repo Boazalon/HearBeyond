@@ -80,6 +80,7 @@ Open `/docs` for OpenAPI. The `/jobs` routes use HTTP Basic and return only the 
 | `GET /jobs/{job_id}/result` | Reads the private result and resolves validated citations to stored quotes, speaker labels, times, and owner-only playback paths. |
 | `GET /jobs/{job_id}/topics?q=daily%20routine` | Looks up an accepted topic in one completed session owned by the authenticated user. |
 | `GET /jobs/topics?q=daily%20routine` | Searches a page of the owner's completed sessions for the topic. |
+| `POST /jobs/next-session-brief` | Builds a read-only preparation brief for 1–5 explicitly selected completed sessions. |
 
 An intake response returns one outcome per item, with `202` if any item was accepted. A job ID is assigned only after the input is stored in S3 and the SQLite transaction commits. The source URL and original offset stay separate from excerpt-relative turn timestamps. Artifact reads return `409` while an own artifact is pending. Missing jobs and another owner's jobs both return `404`.
 
@@ -112,6 +113,14 @@ Across sessions, `limit` sets the number of completed sessions to scan per reque
 A single-session request returns `404` for a missing or foreign job, `409` before successful analysis, and `503` when required artifacts are missing or unusable. A completed session without a supported match returns an empty `matches` array. Legacy mock-v1 topics are searchable after client-turn validation and retain their original feeling labels. The supplied mock vocabulary and model-generated labels determine which terms can match. [Requestly examples](docs/requestly.md#search-validated-topics) · [Search decision](docs/adr/003-transcript-and-analysis-identity.md#m43-topic-search)
 
 Use the label shown in the analysis result. Prefixes, synonyms, and different word forms require their own stored labels. For example, `daily routine`, `routine`, and `daily routines` are distinct queries.
+
+### Session Prep
+
+Send `POST /jobs/next-session-brief` with `{"job_ids": ["<job-id>", "<job-id>"]}` using the owner's credentials and `Content-Type: application/json`. The API validates the full selection before reading any transcript or analysis. It accepts 1–5 IDs in a body up to 4 KiB and keeps the first occurrence of each ID. Missing and foreign jobs both return `404`. Selected jobs without finished analysis return `409`, and missing or unusable artifacts return `503` for the whole brief.
+
+The brief groups recurring and single-session topics, keeps feelings with valid citations in chronological order within each session and topic, and surfaces up to five evidence-backed moments and three deduplicated follow-up questions. Each observation includes the excerpt-relative start of its first cited turn. Every selected question carries its original reason and source session. Find quoted evidence in the matching session's `evidence` map and resolve its playback path with the same credentials. The response identifies the analysis provider and reports insufficient evidence when appropriate.
+
+The brief is assembled from existing stored artifacts, with zero additional AI inference. Counts describe only the selected excerpts. Choosing sessions does not establish a shared client identity. Citation checks verify which stored client turns were cited. The therapist assesses the model's interpretation and makes clinical decisions. [Requestly walkthrough](docs/requestly.md#prepare-a-next-session-brief) · [Selection and privacy decisions](docs/adr/003-transcript-and-analysis-identity.md#m52-next-session-brief)
 
 ## Development checks
 

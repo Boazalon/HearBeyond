@@ -45,7 +45,9 @@ CANDIDATES = [
 ]
 
 
-def complete(api, title, *, auth=OWNER, candidates=CANDIDATES, version="mock-v2", legacy=None):
+def complete(
+    api, title, *, auth=OWNER, candidates=CANDIDATES, questions=(), version="mock-v2", legacy=None
+):
     request, store, fake = api
     intake = request(
         "POST",
@@ -67,7 +69,7 @@ def complete(api, title, *, auth=OWNER, candidates=CANDIDATES, version="mock-v2"
         legacy
         if legacy is not None
         else validate_analysis(
-            {"schema_version": 1, "findings": candidates, "follow_up_questions": []},
+            {"schema_version": 1, "findings": candidates, "follow_up_questions": list(questions)},
             Transcript.model_validate(TRANSCRIPT),
             SpeakerRoles.model_validate(ROLES),
             provenance=provenance,
