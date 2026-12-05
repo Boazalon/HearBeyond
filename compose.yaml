@@ -74,6 +74,9 @@ services:
 
   analysis-worker:
     <<: *worker
+    environment:
+      <<: *job-environment
+      ANALYSIS_PROMPT_ADDENDUM: "${ANALYSIS_PROMPT_ADDENDUM:-}"
     build:
       context: .
       dockerfile: services/analysis_worker/Dockerfile

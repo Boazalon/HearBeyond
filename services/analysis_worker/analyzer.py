@@ -1,9 +1,11 @@
+import logging
 import re
 from collections.abc import Iterator
 from itertools import islice
 from typing import Protocol
 
 from services.analysis_worker.contracts import (
+    CANDIDATE_SCHEMA_VERSION,
     MAX_FINDINGS,
     MAX_QUESTIONS,
     Feeling,
@@ -11,6 +13,7 @@ from services.analysis_worker.contracts import (
     QuestionCandidate,
     StructuredCandidates,
 )
+from services.analysis_worker.openrouter import PROMPT_VERSION, effective_prompt
 from services.session_api.contracts import SpeakerRoles, Transcript
 
 TOPICS = (
@@ -41,6 +44,8 @@ FEELING_WORDS: dict[Feeling, set[str]] = {
 
 
 class Analyzer(Protocol):
+    def cache_settings(self) -> dict: ...
+
     def analyze(self, transcript: Transcript, roles: SpeakerRoles) -> object: ...
 
 
@@ -69,13 +74,25 @@ def _findings(transcript: Transcript, roles: SpeakerRoles) -> Iterator[FindingCa
 
 
 class MockAnalyzer:
+    def __init__(self, *, prompt_addendum: str = ""):
+        self.system_prompt = effective_prompt(prompt_addendum)
+
+    def cache_settings(self) -> dict:
+        return {
+            "provider": "mock",
+            "model": "mock-v2",
+            "prompt": self.system_prompt,
+            "prompt_version": PROMPT_VERSION,
+        }
+
     def analyze(self, transcript: Transcript, roles: SpeakerRoles) -> dict:
+        logging.getLogger(__name__).info("Invoked mock analysis provider")
         findings = list(islice(_findings(transcript, roles), MAX_FINDINGS))
         first_by_topic: dict[str, list[str]] = {}
         for finding in findings:
             first_by_topic.setdefault(finding.topic, finding.supporting_turn_ids)
         return StructuredCandidates(
-            schema_version=1,
+            schema_version=CANDIDATE_SCHEMA_VERSION,
             findings=findings,
             follow_up_questions=[
                 QuestionCandidate(

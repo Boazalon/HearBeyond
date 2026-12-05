@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 from typing import Annotated, Protocol
 
@@ -15,11 +16,17 @@ from services.session_api.contracts import (
 
 
 class TranscriptionProvider(Protocol):
+    def cache_settings(self) -> dict: ...
+
     def transcribe(self, audio: Path, duration: float) -> Transcript: ...
 
 
 class MockTranscription:
+    def cache_settings(self) -> dict:
+        return {"provider": "mock", "model": "fixed-dialogue-v1"}
+
     def transcribe(self, audio: Path, duration: float) -> Transcript:
+        logging.getLogger(__name__).info("Invoked mock transcription provider")
         midpoint = duration / 2
         return Transcript(
             turns=[
@@ -70,6 +77,9 @@ class DeepgramTranscription:
     def __init__(self, client: httpx.Client, api_key: str):
         self.client = client
         self.api_key = api_key
+
+    def cache_settings(self) -> dict:
+        return self.provenance.model_dump(mode="json")
 
     def transcribe(self, audio: Path, duration: float) -> StoredTranscript:
         with safe_provider_errors():

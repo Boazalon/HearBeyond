@@ -99,8 +99,10 @@ class ArtifactStore:
     def put_json(self, key: str, body: bytes) -> None:
         self.put(key, body, "application/json", len(body))
 
-    def put_json_if_absent(self, key: str, body: bytes) -> bool:
-        return self._put_if_absent(key, body, "application/json", len(body))
+    def put_json_if_absent(
+        self, key: str, body: bytes, *, metadata: dict[str, str] | None = None
+    ) -> bool:
+        return self._put_if_absent(key, body, "application/json", len(body), metadata=metadata)
 
     def put_file_if_absent(self, key: str, path: Path, content_type: str) -> bool:
         with path.open("rb") as body:
@@ -114,7 +116,13 @@ class ArtifactStore:
         return self.get_json(key)
 
     def _put_if_absent(
-        self, key: str, body: BinaryIO | bytes, content_type: str, length: int
+        self,
+        key: str,
+        body: BinaryIO | bytes,
+        content_type: str,
+        length: int,
+        *,
+        metadata: dict[str, str] | None = None,
     ) -> bool:
         try:
             self.client.put_object(
@@ -124,6 +132,7 @@ class ArtifactStore:
                 ContentType=content_type,
                 ContentLength=length,
                 IfNoneMatch="*",
+                **({"Metadata": metadata} if metadata else {}),
             )
         except ClientError as exc:
             if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412:
@@ -134,8 +143,11 @@ class ArtifactStore:
         return True
 
     def get_json(self, key: str) -> dict:
+        return self.get_json_with_metadata(key)[0]
+
+    def get_json_with_metadata(self, key: str) -> tuple[dict, dict[str, str]]:
         try:
-            with self._read(key, MAX_ARTIFACT_JSON) as body:
+            with self._read(key, MAX_ARTIFACT_JSON) as (body, metadata):
                 raw = body.read(MAX_ARTIFACT_JSON + 1)
                 if len(raw) > MAX_ARTIFACT_JSON:
                     raise ValueError("Stored artifact exceeds the JSON limit")
@@ -143,12 +155,12 @@ class ArtifactStore:
                 if not isinstance(value, dict):
                     raise ValueError("Stored artifact must be an object")
                 json.dumps(value, allow_nan=False)
-                return value
+                return value, metadata
         except (ValueError, RecursionError):
             raise InvalidArtifact("Stored artifact is not valid JSON data") from None
 
     def download(self, key: str, path: Path, limit: int) -> None:
-        with self._read(key, limit) as body, path.open("wb") as destination:
+        with self._read(key, limit) as (body, _), path.open("wb") as destination:
             remaining = limit
             while chunk := body.read(min(remaining + 1, 1024 * 1024)):
                 remaining -= len(chunk)
@@ -157,13 +169,13 @@ class ArtifactStore:
                 destination.write(chunk)
 
     @contextmanager
-    def _read(self, key: str, limit: int) -> Iterator[BinaryIO]:
+    def _read(self, key: str, limit: int) -> Iterator[tuple[BinaryIO, dict[str, str]]]:
         try:
             response = self.client.get_object(Bucket=self.bucket, Key=key)
             with closing(response["Body"]) as body:
                 if response["ContentLength"] > limit:
                     raise InvalidArtifact("Stored artifact exceeds the download limit")
-                yield body
+                yield body, response.get("Metadata", {})
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") in {"NoSuchKey", "NotFound", "404"}:
                 raise ArtifactMissing("Artifact does not exist") from None

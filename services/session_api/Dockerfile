@@ -15,7 +15,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     JOB_DB_PATH=/data/jobs.sqlite3
 COPY --from=dependencies /app/.venv /app/.venv
 RUN mkdir /data && chown 10001:10001 /data
-COPY services/broker.py services/messaging.py services/
+COPY services/artifact_cache.py services/broker.py services/messaging.py services/
 COPY services/analysis_worker/contracts.py services/analysis_worker/evidence.py services/analysis_worker/
 COPY services/session_api/*.py services/session_api/
 USER 10001:10001

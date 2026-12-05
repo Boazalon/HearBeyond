@@ -4,6 +4,8 @@ from pydantic import ValidationError
 
 from services.analysis_worker.contracts import (
     MAX_QUESTIONS,
+    RESULT_SCHEMA_VERSION,
+    VALIDATOR_VERSION,
     AnalysisResult,
     CandidateResponse,
     FindingCandidate,
@@ -114,12 +116,12 @@ def validate_analysis(
         for index, _ in questions[MAX_QUESTIONS:]
     )
     return AnalysisResult(
-        schema_version=2,
+        schema_version=RESULT_SCHEMA_VERSION,
         candidate_schema_version=response.schema_version,
         analysis_type="mock" if provenance is None else "openrouter",
         analyzer_version="mock-v2" if provenance is None else "openrouter-v1",
         provenance=provenance,
-        validator_version="evidence-v1",
+        validator_version=VALIDATOR_VERSION,
         evidence_status="supported" if grouped or follow_ups else "insufficient_evidence",
         topics=[
             Topic(topic=topic, observations=observations)

@@ -4,6 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import (
     UUID4,
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -51,8 +52,9 @@ ObjectKey = Annotated[
         pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$",
     ),
 ]
-Seconds = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]
+Seconds = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True), AfterValidator(abs)]
 Duration = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
+Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 
 
 class MessageModel(BaseModel):
@@ -78,6 +80,13 @@ class MediaInput(MessageModel):
         if self.kind == "precut_media" and self.start_seconds != 0:
             raise ValueError("A pre-cut input starts at zero")
         return self
+
+
+class MediaCacheInput(MessageModel):
+    kind: Literal["full_media", "precut_media"]
+    fingerprint: Digest
+    source_start_seconds: Seconds
+    duration_seconds: Duration
 
 
 class TraceHeaders(MessageModel):
@@ -128,6 +137,9 @@ class WorkerMessage(MessageModel):
 
 class WorkerCommand(WorkerMessage):
     media_input: MediaInput | None = None
+    cache_scope: Digest | None = None
+    media_cache_input: MediaCacheInput | None = None
+    transcript_identity: Digest | None = None
 
     @model_validator(mode="after")
     def require_stage_inputs(self) -> Self:
@@ -135,6 +147,19 @@ class WorkerCommand(WorkerMessage):
             raise ValueError("Command artifacts do not match stage inputs")
         if self.media_input is not None and self.stage != Stage.MEDIA:
             raise ValueError("Media input belongs only on media commands")
+        context = (
+            self.cache_scope is not None,
+            self.media_cache_input is not None,
+            self.transcript_identity is not None,
+        )
+        if context != (False, False, False) and (
+            (self.stage, context)
+            not in {
+                (Stage.TRANSCRIPTION, (True, True, False)),
+                (Stage.ANALYSIS, (True, False, True)),
+            }
+        ):
+            raise ValueError("Cache context does not match the command")
         return self
 
 
@@ -142,6 +167,8 @@ class WorkerEvent(WorkerMessage):
     kind: EventKind
     occurred_at: AwareDatetime
     failure_reason: FailureReason | None = None
+    cache_hit: bool | None = None
+    transcript_identity: Digest | None = None
 
     @field_validator("occurred_at")
     @classmethod
@@ -162,4 +189,12 @@ class WorkerEvent(WorkerMessage):
             raise ValueError("Event artifacts do not match stage outputs")
         if (self.kind == EventKind.FAILED) != (self.failure_reason is not None):
             raise ValueError("A failure reason is required only for failed events")
+        if self.cache_hit is not None and (
+            self.kind != EventKind.COMPLETED or self.stage == Stage.MEDIA
+        ):
+            raise ValueError("Cache status belongs only on provider-stage completions")
+        if (self.transcript_identity is not None) != (
+            self.stage == Stage.TRANSCRIPTION and self.cache_hit is not None
+        ):
+            raise ValueError("Transcript identity belongs with the transcription cache status")
         return self

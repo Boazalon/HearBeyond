@@ -20,8 +20,11 @@ from services.worker_runtime import run_worker
 
 def main() -> None:
     mode = os.environ.get("ANALYSIS_PROVIDER", "mock")
+    prompt_addendum = os.environ.get("ANALYSIS_PROMPT_ADDENDUM", "")
     if mode == "mock":
-        processor = AnalysisProcessor(ArtifactStore.configured(), MockAnalyzer())
+        processor = AnalysisProcessor(
+            ArtifactStore.configured(), MockAnalyzer(prompt_addendum=prompt_addendum)
+        )
         run_worker(Stage.ANALYSIS, partial(analysis_artifacts, processor))
         return
     if mode != "openrouter":
@@ -38,7 +41,7 @@ def main() -> None:
                 endpoint=os.environ.get("OPENROUTER_ENDPOINT", DEFAULT_ENDPOINT),
                 prompt_version=PROMPT_VERSION,
             )
-            analyzer = OpenRouterAnalyzer(client, key, provenance)
+            analyzer = OpenRouterAnalyzer(client, key, provenance, prompt_addendum=prompt_addendum)
         except ValueError:
             raise SystemExit(
                 "Set a specific OPENROUTER_MODEL and valid OPENROUTER_ENDPOINT"

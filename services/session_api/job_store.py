@@ -9,11 +9,14 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from services.artifact_cache import owner_scope
 from services.messaging import (
     COMMAND_ARTIFACTS,
     ArtifactRefs,
+    Digest,
     EventKind,
     FailureReason,
+    MediaCacheInput,
     MediaInput,
     Stage,
     TraceHeaders,
@@ -62,11 +65,16 @@ CREATE TABLE IF NOT EXISTS session_sources (
     job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(job_id),
     payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS job_cache (
+    job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(job_id),
+    payload TEXT NOT NULL
+);
 COMMIT;
 """
 SELECT_JOB = """
-    SELECT jobs.*, session_sources.payload AS source FROM jobs
+    SELECT jobs.*, session_sources.payload AS source, job_cache.payload AS cache FROM jobs
     LEFT JOIN session_sources USING (job_id)
+    LEFT JOIN job_cache USING (job_id)
 """
 
 
@@ -83,6 +91,15 @@ class InvalidTransition(ValueError):
 
 class JobNotFound(LookupError):
     pass
+
+
+class JobCache(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    media_fingerprint: Digest | None = None
+    transcript_identity: Digest | None = None
+    transcript_cache_hit: bool | None = None
+    analysis_cache_hit: bool | None = None
 
 
 class Job(BaseModel):
@@ -102,6 +119,7 @@ class Job(BaseModel):
     failure_reason: FailureReason | None = None
     traceparent: str | None = None
     source: SessionSource | None = None
+    cache: JobCache | None = None
 
 
 @dataclass(frozen=True)
@@ -144,9 +162,11 @@ class JobStore:
         headers: TraceHeaders | None = None,
         source: SessionSource | None = None,
         job_id: UUID | None = None,
+        media_fingerprint: Digest | None = None,
     ) -> Job:
         artifacts = ArtifactRefs(source_media=source_media)
-        return self._create(owner_id, title, Stage.MEDIA, artifacts, headers, source, job_id)
+        cache = JobCache(media_fingerprint=media_fingerprint) if media_fingerprint else None
+        return self._create(owner_id, title, Stage.MEDIA, artifacts, headers, source, job_id, cache)
 
     def create_transcript_job(
         self,
@@ -158,12 +178,13 @@ class JobStore:
         headers: TraceHeaders | None = None,
         source: SessionSource | None = None,
         job_id: UUID | None = None,
+        cache: JobCache | None = None,
     ) -> Job:
         artifacts = ArtifactRefs(transcript=transcript, role_map=role_map)
         if artifacts.transcript is None:
             raise ValueError("A transcript reference is required")
         stage = Stage.ANALYSIS if role_map is not None else Stage.ROLES
-        return self._create(owner_id, title, stage, artifacts, headers, source, job_id)
+        return self._create(owner_id, title, stage, artifacts, headers, source, job_id, cache)
 
     def _create(
         self,
@@ -174,6 +195,7 @@ class JobStore:
         headers: TraceHeaders | None,
         source: SessionSource | None,
         job_id: UUID | None,
+        cache: JobCache | None,
     ) -> Job:
         now = datetime.now(UTC)
         job = Job(
@@ -187,6 +209,7 @@ class JobStore:
             artifacts=artifacts,
             traceparent=headers.traceparent if headers else None,
             source=source,
+            cache=cache,
         )
         with self._write() as db:
             db.execute(
@@ -203,6 +226,7 @@ class JobStore:
                     "INSERT INTO session_sources (job_id, payload) VALUES (?, ?)",
                     (str(job.job_id), source.model_dump_json()),
                 )
+            self._save_cache(db, job)
             if stage != Stage.ROLES:
                 self._enqueue(db, job)
         return job
@@ -269,6 +293,22 @@ class JobStore:
     def _apply_current_event(self, db: sqlite3.Connection, job: Job, event: WorkerEvent) -> None:
         now = datetime.now(UTC)
         artifacts = job.artifacts.model_copy(update=event.artifacts.model_dump(exclude_none=True))
+        if event.cache_hit is not None:
+            if (
+                job.cache is None
+                or (job.stage == Stage.TRANSCRIPTION and job.cache.media_fingerprint is None)
+                or (job.stage == Stage.ANALYSIS and job.cache.transcript_identity is None)
+            ):
+                raise InvalidTransition("Worker cache status does not match the job")
+            changes = (
+                {
+                    "transcript_identity": event.transcript_identity,
+                    "transcript_cache_hit": event.cache_hit,
+                }
+                if job.stage == Stage.TRANSCRIPTION
+                else {"analysis_cache_hit": event.cache_hit}
+            )
+            job = job.model_copy(update={"cache": job.cache.model_copy(update=changes)})
         started_at = job.stage_started_at
         if event.kind == EventKind.STARTED:
             status = Status.RUNNING
@@ -335,6 +375,7 @@ class JobStore:
                 "source": SessionSource.model_validate_json(row["source"])
                 if row["source"]
                 else None,
+                "cache": JobCache.model_validate_json(row["cache"]) if row["cache"] else None,
             }
         )
 
@@ -352,10 +393,23 @@ class JobStore:
             """,
             self._parameters(job),
         )
+        self._save_cache(db, job)
+
+    @staticmethod
+    def _save_cache(db: sqlite3.Connection, job: Job) -> None:
+        if job.cache is not None:
+            db.execute(
+                """
+                INSERT INTO job_cache (job_id, payload) VALUES (?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET payload = excluded.payload
+                """,
+                (str(job.job_id), job.cache.model_dump_json(exclude_none=True)),
+            )
 
     @staticmethod
     def _enqueue(db: sqlite3.Connection, job: Job) -> None:
         media_input = None
+        cache = {}
         if job.stage == Stage.MEDIA and job.source is not None:
             media_input = MediaInput(
                 kind=job.source.kind,
@@ -364,6 +418,23 @@ class JobStore:
                 else 0,
                 duration_seconds=job.source.duration_seconds,
             )
+        if job.cache is not None:
+            scope = owner_scope(job.owner_id)
+            if job.stage == Stage.TRANSCRIPTION and job.cache.media_fingerprint and job.source:
+                cache = {
+                    "cache_scope": scope,
+                    "media_cache_input": MediaCacheInput(
+                        kind=job.source.kind,
+                        fingerprint=job.cache.media_fingerprint,
+                        source_start_seconds=job.source.source_start_seconds,
+                        duration_seconds=job.source.duration_seconds,
+                    ),
+                }
+            elif job.stage == Stage.ANALYSIS and job.cache.transcript_identity:
+                cache = {
+                    "cache_scope": scope,
+                    "transcript_identity": job.cache.transcript_identity,
+                }
         command = WorkerCommand(
             schema_version=1,
             message_id=uuid4(),
@@ -374,6 +445,7 @@ class JobStore:
                 **job.artifacts.model_dump(include=COMMAND_ARTIFACTS[job.stage])
             ),
             media_input=media_input,
+            **cache,
         )
         db.execute(
             """

@@ -93,6 +93,16 @@ Uploaded transcripts need at least two distinct speaker labels. For media, a wor
 
 Playback resolves timestamps from the stored transcript. YouTube offsets are added to the turn times, and the link starts on a whole second. Private S3 clips use excerpt-relative media fragments and support seek requests with HTTP byte ranges. The API authorizes the owner before signing, and an issued URL is a bearer credential until expiry. Keep it out of recording and logs. [Playback walkthrough](docs/requestly.md#resolve-playback)
 
+### Cross-submission caching
+
+Every submission has its own job ID, session title and playback metadata. For the same owner, a matching input and transcription configuration reuses the validated transcript. Matching confirmed roles, analysis prompt and analysis settings also reuse the analysis. The media worker still processes the new upload so it has its own playable clip. Transcript-only uploads can match their canonical turns immediately.
+
+`GET /jobs/{job_id}` and `GET /jobs` report `transcript_cache_hit` and `analysis_cache_hit`. Each is `true` for a hit, `false` for a completed lookup that missed, or `null` when the outcome is unavailable, including pending stages and older jobs. A hit skips the stage's provider invocation and its budget reservations. The private cache and job outcomes persist across a normal Compose restart with the same volumes.
+
+Run one active worker per provider stage for reuse between concurrent submissions. An invalid cache entry remains a miss for that identity. Recomputing requires the normal call reservations. The cache has no automatic eviction, and each job retains its own artifact copies.
+
+For a prompt-only change, set `ANALYSIS_PROMPT_ADDENDUM` and recreate just the analysis worker with `docker compose up -d --no-deps --wait analysis-worker`. For a role-only change, submit the same excerpt again and confirm the new mapping on its new job ID. The transcript stays reusable in both cases. [Requestly walkthrough](docs/requestly.md#demonstrate-cross-submission-caching) · [Cache decision](docs/adr/003-transcript-and-analysis-identity.md#m51-cross-submission-cache)
+
 ### Topic search
 
 Enter the whole topic label in `q` with up to 160 characters. Matching uses Unicode case folding and collapses whitespace, so `DAILY   Routine` matches `daily routine`. Each match contains the session title and job ID, the topic, chronological feeling observations, analysis provenance, and a map from cited turn IDs to stored evidence. Use an evidence item's relative `playback_path` with the same owner credentials to resolve the quote.

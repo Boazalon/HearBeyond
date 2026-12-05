@@ -1,7 +1,7 @@
 import json
 import mimetypes
 import sqlite3
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -11,14 +11,20 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException
 
-from services.messaging import TraceHeaders
+from services.artifact_cache import (
+    TRANSCRIPT_NORMALIZATION_VERSION,
+    ArtifactCache,
+    canonical_json,
+    owner_scope,
+)
+from services.messaging import Stage, TraceHeaders
 from services.session_api.contracts import (
     INSUFFICIENT_SPEAKERS_DETAIL,
     MediaSession,
     SpeakerRoles,
     TranscriptSession,
 )
-from services.session_api.job_store import JobStore
+from services.session_api.job_store import JobCache, JobStore
 from services.session_api.storage import ArtifactStore, StorageUnavailable
 
 MAX_FILE = 50 * 1024 * 1024
@@ -48,6 +54,32 @@ class BatchResult(BaseModel):
 def role_artifact(job_id: UUID, roles: SpeakerRoles) -> tuple[str, bytes]:
     body = roles.model_dump_json().encode()
     return f"jobs/{job_id}/roles/{sha256(body).hexdigest()}.json", body
+
+
+def _uploaded_transcript_cache(
+    storage: ArtifactStore, owner: str, item: TranscriptSession
+) -> tuple[JobCache, bytes]:
+    cache = ArtifactCache(storage, Stage.TRANSCRIPTION, owner_scope(owner))
+    body = item.transcript.model_dump(mode="json")
+    canonical = canonical_json(body)
+    identity = cache.identity(
+        {
+            "kind": item.kind,
+            "transcript": body,
+            "source_start_seconds": item.source_start_seconds,
+            "duration_seconds": item.duration_seconds,
+            "normalization_version": TRANSCRIPT_NORMALIZATION_VERSION,
+        }
+    )
+    # Uploaded turns are already validated, so equality also validates a cached copy.
+    cached = canonical_json(cache.read(identity))
+    if cached != canonical and not cache.store(identity, body):
+        # An equivalent concurrent submission may have won.
+        cached = canonical_json(cache.read(identity))
+    hit = cached == canonical
+    return JobCache(
+        transcript_identity=identity, transcript_cache_hit=hit
+    ), cached if hit else canonical
 
 
 def _manifest(raw: str | bytes) -> list:
@@ -156,7 +188,8 @@ def _intake(
                 raise StorageUnavailable("Artifact storage is unavailable")
             if isinstance(item, TranscriptSession):
                 transcript = f"jobs/{job_id}/transcript.json"
-                storage.put_json(transcript, item.transcript.model_dump_json().encode())
+                cache, body = _uploaded_transcript_cache(storage, owner, item)
+                storage.put_json(transcript, body)
                 role_map = None
                 if item.roles is not None:
                     role_map, roles = role_artifact(job_id, item.roles)
@@ -169,13 +202,22 @@ def _intake(
                     headers=headers,
                     source=item.source(),
                     job_id=job_id,
+                    cache=cache,
                 )
             else:
                 assert upload is not None and content_type is not None and upload.size is not None
                 key = f"jobs/{job_id}/source"
+                media_fingerprint = file_digest(upload.file, "sha256").hexdigest()
+                upload.file.seek(0)
                 storage.put(key, upload.file, content_type, upload.size)
                 store.create_media_job(
-                    owner, item.title, key, headers=headers, source=item.source(), job_id=job_id
+                    owner,
+                    item.title,
+                    key,
+                    headers=headers,
+                    source=item.source(),
+                    job_id=job_id,
+                    media_fingerprint=media_fingerprint,
                 )
         except (StorageUnavailable, sqlite3.Error, OSError):
             results.append(

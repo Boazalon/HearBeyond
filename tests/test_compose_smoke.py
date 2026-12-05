@@ -133,11 +133,13 @@ def test_rabbitmq_durable_topology_and_confirmed_outbox_publish() -> None:
         for package in ("services", "services/session_api"):
             archive.writestr(f"{package}/__init__.py", "")
         for module in (
+            "artifact_cache.py",
             "broker.py",
             "messaging.py",
             "session_api/contracts.py",
             "session_api/job_store.py",
             "session_api/rabbitmq.py",
+            "session_api/storage.py",
         ):
             archive.write(root / "services" / module, f"services/{module}")
 

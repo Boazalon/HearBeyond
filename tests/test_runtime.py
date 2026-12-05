@@ -63,7 +63,9 @@ def test_consumer_leaves_failed_database_operations_unacknowledged(tmp_path, mon
     job = store.create_media_job("user-1", "Fictional clip", "fixtures/clip.wav")
     (original,) = store.pending_commands()
     event = {
-        **original.command.model_dump(mode="json", exclude={"artifacts", "media_input"}),
+        **original.command.model_dump(
+            mode="json", exclude={"artifacts", "media_input"}, exclude_none=True
+        ),
         "kind": "started",
         "occurred_at": "2026-12-03T00:00:00Z",
     }

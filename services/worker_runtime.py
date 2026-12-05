@@ -3,6 +3,7 @@ import os
 import signal
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from threading import Event
@@ -39,6 +40,16 @@ class InvalidCommand(ValueError):
     pass
 
 
+@dataclass(frozen=True)
+class WorkResult:
+    artifacts: dict[str, str]
+    cache_hit: bool | None = None
+    transcript_identity: str | None = None
+
+
+WorkProcessor = Callable[[WorkerCommand], dict[str, str] | WorkResult]
+
+
 def parse_delivery(stage: WorkerStage, properties, body: bytes) -> tuple[WorkerCommand, dict, int]:
     command = WorkerCommand.model_validate_json(body)
     prefix = f"jobs/{command.job_id}/"
@@ -62,15 +73,14 @@ def attempt_header(stage: WorkerStage) -> str:
 
 
 class StageWorker:
-    def __init__(
-        self, stage: WorkerStage, process: Callable[[WorkerCommand], dict[str, str]], queues: Queues
-    ):
+    def __init__(self, stage: WorkerStage, process: WorkProcessor, queues: Queues):
         self.stage = stage
         self.process = process
         self.queues = queues
 
-    def _event(self, publisher, command, headers, kind, *, artifacts=None, failure=None) -> None:
+    def _event(self, publisher, command, headers, kind, *, result=None, failure=None) -> None:
         identity = f"{command.job_id}/{self.stage.value}/{command.stage_revision}/{kind}".encode()
+        result = result or WorkResult({})
         event = WorkerEvent(
             schema_version=1,
             message_id=UUID(bytes=sha256(identity).digest()[:16], version=4),
@@ -79,8 +89,10 @@ class StageWorker:
             stage_revision=command.stage_revision,
             kind=kind,
             occurred_at=datetime.now(UTC),
-            artifacts=artifacts or {},
+            artifacts=result.artifacts,
             failure_reason=failure,
+            cache_hit=result.cache_hit,
+            transcript_identity=result.transcript_identity,
         )
         publish_message(publisher, self.queues.events, event, headers)
 
@@ -91,7 +103,7 @@ class StageWorker:
         method,
         properties,
         body: bytes,
-        process: Callable[[WorkerCommand], dict[str, str]],
+        process: WorkProcessor,
         wait: Callable[[float], None],
     ) -> None:
         tag = method.delivery_tag
@@ -104,7 +116,7 @@ class StageWorker:
 
         self._event(publisher, command, headers, EventKind.STARTED)
         try:
-            artifacts = process(command)
+            result = process(command)
         except InvalidWorkInput as exc:
             self._event(
                 publisher,
@@ -112,7 +124,7 @@ class StageWorker:
                 headers,
                 EventKind.FAILED,
                 failure=exc.failure_reason,
-                artifacts=exc.artifacts,
+                result=WorkResult(exc.artifacts or {}),
             )
             consumer.basic_reject(delivery_tag=tag, requeue=False)
             log.warning("%s failed: %s", self.stage, exc.failure_reason.value)
@@ -138,7 +150,9 @@ class StageWorker:
             # Release this delivery only after the retry or failure event is confirmed.
             consumer.basic_reject(delivery_tag=tag, requeue=False)
         else:
-            self._event(publisher, command, headers, EventKind.COMPLETED, artifacts=artifacts)
+            if isinstance(result, dict):
+                result = WorkResult(result)
+            self._event(publisher, command, headers, EventKind.COMPLETED, result=result)
             consumer.basic_ack(delivery_tag=tag)
             log.info("Completed %s delivery", self.stage)
 
@@ -149,7 +163,7 @@ class StageWorker:
         consumer = connection.channel()
         consumer.basic_qos(prefetch_count=1)
 
-        def process(command: WorkerCommand) -> dict[str, str]:
+        def process(command: WorkerCommand) -> dict[str, str] | WorkResult:
             pending = executor.submit(self.process, command)
             while not pending.done():
                 connection.process_data_events(time_limit=0.1)
@@ -186,7 +200,7 @@ class StageWorker:
                 delay = min(delay * 2, 5)
 
 
-def run_worker(stage: WorkerStage, process: Callable[[WorkerCommand], dict[str, str]]) -> None:
+def run_worker(stage: WorkerStage, process: WorkProcessor) -> None:
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("pika").setLevel(logging.WARNING)
     stopping = Event()

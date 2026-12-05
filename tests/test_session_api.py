@@ -3,6 +3,7 @@ import io
 import json
 import wave
 from datetime import UTC, datetime
+from threading import Lock
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
@@ -86,22 +87,35 @@ class MemoryS3:
         self.objects = {}
         self.fail = False
         self.content_types = {}
+        self.metadata = {}
+        self.lock = Lock()
 
-    def put_object(self, *, Bucket, Key, Body, ContentType, ContentLength):
+    def put_object(
+        self, *, Bucket, Key, Body, ContentType, ContentLength, IfNoneMatch=None, Metadata=None
+    ):
         if self.fail:
             raise ClientError(
                 {"Error": {"Code": "AccessDenied", "Message": "private-provider-hint"}}, "PutObject"
             )
         raw = Body if isinstance(Body, bytes) else Body.read()
         assert ContentLength == len(raw)
-        self.objects[Key] = raw
-        self.content_types[Key] = ContentType
+        with self.lock:
+            if IfNoneMatch == "*" and Key in self.objects:
+                raise ClientError({"ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject")
+            self.objects[Key] = raw
+            self.content_types[Key] = ContentType
+            self.metadata[Key] = Metadata or {}
 
     def get_object(self, *, Bucket, Key):
-        if Key not in self.objects:
-            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
-        raw = self.objects[Key]
-        return {"ContentLength": len(raw), "Body": io.BytesIO(raw)}
+        with self.lock:
+            if Key not in self.objects:
+                raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+            raw = self.objects[Key]
+            return {
+                "ContentLength": len(raw),
+                "Body": io.BytesIO(raw),
+                "Metadata": self.metadata.get(Key, {}),
+            }
 
     def head_object(self, *, Bucket, Key):
         if Key not in self.objects:

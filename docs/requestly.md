@@ -231,3 +231,49 @@ Wait until all six services are healthy before running the tests. The first test
 5. Point Requestly at the pilot API port. Submit exactly one `precut_media` job under test user 1 using the [multipart template](#exercise-both-media-paths) with the approved file, source reference and duration. Watch that ID for `role_confirmation/waiting` and read `GET /jobs/<id>/transcript`. Inspect its Deepgram provenance and identify speakers from the authorized clip before confirming roles. If the state is `transcription/failed`, record the safe failure code and stop the pilot. A one-speaker transcript remains available for that owner.
 6. Confirm roles in Requestly and record independent readings before opening model output. Run `docker compose start analysis-worker` and query the original ID until terminal. Read `GET /jobs/<id>/result` for OpenRouter provenance, supported findings and questions, and any rejections. Resolve one citation through its owner-only playback path. Keep the transcript, quote and clip link out of shared development evidence. Use synthetic fixtures for public examples and log scans. For the transcript-only pilot, use the [transcript template](#submit-a-fictional-transcript) with the approved fictional turns and their known roles, then check the same analysis endpoints.
 7. Stop both provider workers at the end of the pilot with `docker compose stop transcription-worker analysis-worker`. Check the course OpenRouter balance again in the same portal. Record the before/after change, elapsed time, sanitized job outcome, expected and observed call counts, and whether the Azure route worked. Check Deepgram usage and opt-out status in its console. Any repeat requires a decision on scope, cost and data permission. A timeout or an interrupted write can leave a reserved call with an unknown remote outcome. [Course API portal](https://ai-course.david-kalmanson.workers.dev/student)
+
+## Demonstrate cross-submission caching
+
+Use a dedicated mock project with its own Compose project name, RabbitMQ namespace, and unused loopback ports. Use both test users from your local settings. Start the base `compose.yaml` with no provider overrides and keep `ANALYSIS_PROMPT_ADDENDUM` empty. Start fresh for the first miss by choosing a new project name, or generate a fresh synthetic fixture for this run. Keep the same file bytes for every submission in a run.
+
+```sh
+media_dir=$(mktemp -d)
+ffmpeg -v error -f lavfi -i sine=frequency=1739:sample_rate=16000 \
+  -t 2 -ac 1 -c:a pcm_s16le "$media_dir/cache-demo.wav"
+docker compose config --quiet
+docker compose up --build -d --wait
+```
+
+In Requestly set the base URL to the project's API port. On each request use the Auth tab with Basic Auth for the selected test user. Prepare these requests and substitute the `job_id` returned in `items[0]` by each new submission.
+
+| Request | Setup |
+| --- | --- |
+| `POST /jobs` | Body `multipart/form-data`. Text part `manifest` with the JSON below and file part `media` with `cache-demo.wav`. |
+| `GET /jobs/<job-id>` | Poll for `role_confirmation/waiting`, then again for `analysis/finished` after roles. Keep both cache fields visible. |
+| `PUT /jobs/<job-id>/roles` | Body JSON `{"therapist":"speaker-0","client":"speaker-1"}`, unless testing swapped roles. |
+| `GET /jobs/<job-id>/result` | Read the findings and evidence for that title. Open an evidence entry's `playback_path` with the same account. |
+
+```json
+{"kind":"precut_media","title":"M5.1 fictional first","source_url":"https://youtu.be/Fiction1234","source_start_seconds":18,"duration_seconds":2,"attachment":"media"}
+```
+
+Record the mock invocation counters before and after each completed job. Each line below gives the current container's count. Read new baselines when containers are recreated.
+
+```sh
+docker compose logs --no-color transcription-worker 2>&1 | awk '/Invoked mock transcription provider/ {n++} END {print "Transcription calls", n+0}'
+docker compose logs --no-color analysis-worker 2>&1 | awk '/Invoked mock analysis provider/ {n++} END {print "Analysis calls", n+0}'
+```
+
+1. As user 1, send the media request and confirm the default roles. After completion, show `transcript_cache_hit: false` and `analysis_cache_hit: false`, with one extra mock invocation at each stage.
+2. Change only the title to `M5.1 fictional repeat`, submit the same file and boundaries, and confirm the same roles on the new ID. Show both fields as `true` and both invocation counts unchanged. Use `GET /jobs` to show the two independent titles. Under `GET /jobs/<new-id>/result`, the finding and question refer to `turn-0002` and the evidence playback path contains the new job ID. Hide the signed URL in the recording.
+3. Keep the baseline prompt. Submit a third job and confirm `{"therapist":"speaker-1","client":"speaker-0"}`. The flags are `true` and `false`. The counter increases by one for analysis and stays flat for transcription. The default mock may report insufficient evidence under the swapped mapping.
+4. Use the default mapping on the next submission. Run the command below in the same project and record the counters once the analysis worker is healthy. Submit the same media under a new title and show flags `true` and `false`, with one new analysis invocation. The mock produces deterministic candidates, and the configured prompt still participates in its cache key.
+
+   ```sh
+   ANALYSIS_PROMPT_ADDENDUM='Prefer short topic labels.' docker compose up -d --no-deps --wait analysis-worker
+   ```
+
+5. Restore the original prompt with `ANALYSIS_PROMPT_ADDENDUM='' docker compose up -d --no-deps --wait analysis-worker`. As user 2, submit the same media for the first time and use the default roles. Both flags are `false`, and both counts increase by one. As user 2, request the user 1 job and its playback path and check both HTTP responses are `404`.
+6. Run `docker compose down` followed by `docker compose up -d --wait` under the same project. Retrieve the earlier result and submit the same media again as user 1 with the default roles. Show both hits and zero invocations in the restarted workers.
+
+The automated equivalent uses a dedicated `therapy-m51-*` project with `RABBITMQ_NAMESPACE=m51-verification`, empty prompt addendum, and non-default loopback ports. Run `RUN_M51_RUNTIME=1 uv run --locked pytest -q -s tests/test_compose_cache.py` while it is healthy. The test recreates the analysis worker for the prompt check and performs a normal Compose down/up. [M5.1 evidence](evidence/m5.1/checks.md)

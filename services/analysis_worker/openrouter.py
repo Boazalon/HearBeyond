@@ -30,6 +30,11 @@ Return empty arrays when the excerpt has insufficient evidence. Provide no diagn
 treatment recommendation, quote, timestamp, or playback link."""
 
 
+def effective_prompt(addendum: str) -> str:
+    addendum = addendum.strip()
+    return f"{SYSTEM_PROMPT}\n\n{addendum}" if addendum else SYSTEM_PROMPT
+
+
 def _candidate_schema() -> dict:
     # Azure's strict-schema subset leaves these limits to the local validator.
     unsupported = {"minLength", "maxLength", "pattern", "minItems", "maxItems"}
@@ -51,12 +56,53 @@ def _candidate_schema() -> dict:
 
 
 class OpenRouterAnalyzer:
-    def __init__(self, client: httpx.Client, api_key: str, provenance: OpenRouterProvenance):
+    def __init__(
+        self,
+        client: httpx.Client,
+        api_key: str,
+        provenance: OpenRouterProvenance,
+        *,
+        prompt_addendum: str = "",
+    ):
         if provenance.model.startswith("openrouter/"):
             raise ValueError("OPENROUTER_MODEL must identify a specific model")
         self.client = client
         self.api_key = api_key
         self.provenance = provenance
+        self.system_prompt = effective_prompt(prompt_addendum)
+
+    def _request_settings(self) -> dict:
+        return {
+            "model": self.provenance.model,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "therapy_evidence",
+                    "strict": True,
+                    "schema": _candidate_schema(),
+                },
+            },
+            "provider": {
+                "only": [self.provenance.endpoint],
+                "allow_fallbacks": False,
+                "require_parameters": True,
+                "data_collection": "deny",
+                "zdr": True,
+            },
+            "plugins": [
+                {"id": "web", "enabled": False},
+                {"id": "response-healing", "enabled": False},
+            ],
+            "stream": False,
+            "max_completion_tokens": MAX_COMPLETION_TOKENS,
+        }
+
+    def cache_settings(self) -> dict:
+        return {
+            "provenance": self.provenance.model_dump(mode="json"),
+            "prompt": self.system_prompt,
+            "request": self._request_settings(),
+        }
 
     def analyze(self, transcript: Transcript, roles: SpeakerRoles) -> object:
         labels = {roles.client: "client", roles.therapist: "therapist"}
@@ -82,32 +128,11 @@ class OpenRouterAnalyzer:
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 json={
-                    "model": self.provenance.model,
+                    **self._request_settings(),
                     "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "system", "content": self.system_prompt},
                         {"role": "user", "content": data},
                     ],
-                    "response_format": {
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "therapy_evidence",
-                            "strict": True,
-                            "schema": _candidate_schema(),
-                        },
-                    },
-                    "provider": {
-                        "only": [self.provenance.endpoint],
-                        "allow_fallbacks": False,
-                        "require_parameters": True,
-                        "data_collection": "deny",
-                        "zdr": True,
-                    },
-                    "plugins": [
-                        {"id": "web", "enabled": False},
-                        {"id": "response-healing", "enabled": False},
-                    ],
-                    "stream": False,
-                    "max_completion_tokens": MAX_COMPLETION_TOKENS,
                 },
                 timeout=httpx.Timeout(60, connect=5, write=20),
                 follow_redirects=False,

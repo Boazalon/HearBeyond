@@ -14,7 +14,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 COPY --from=dependencies /app/.venv /app/.venv
 COPY services/broker.py services/messaging.py services/check_dependencies.py services/worker_runtime.py services/
-COPY services/provider_artifact.py services/provider_http.py services/
+COPY services/artifact_cache.py services/provider_artifact.py services/provider_http.py services/
 COPY services/session_api/contracts.py services/session_api/storage.py services/session_api/
 COPY services/analysis_worker/*.py services/analysis_worker/
 USER 10001:10001

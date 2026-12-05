@@ -5,8 +5,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from time import sleep
 
+from services.artifact_cache import ArtifactCache, fingerprint
 from services.messaging import FailureReason
-from services.session_api.storage import ArtifactMissing, ArtifactStore, StorageUnavailable
+from services.session_api.storage import (
+    ArtifactMissing,
+    ArtifactStore,
+    InvalidArtifact,
+    StorageUnavailable,
+)
 from services.worker_runtime import InvalidWorkInput
 
 STORAGE_ATTEMPTS = 3
@@ -59,6 +65,7 @@ def ensure_provider_artifact[Result](
     produce: Callable[[Callable[[], None]], tuple[Result, bytes]],
     *,
     experiment: ExperimentBudget | None = None,
+    metadata: Callable[[Result], dict[str, str]] | None = None,
 ) -> Result:
     try:
         return read(key)
@@ -82,13 +89,108 @@ def ensure_provider_artifact[Result](
         except ArtifactMissing:
             raise exhausted from None
 
+    stored = persist_provider_artifact(storage, key, body, metadata(result) if metadata else None)
+    return result if stored else read(key)
+
+
+def persist_provider_artifact(
+    storage: ArtifactStore, key: str, body: bytes, metadata: dict[str, str] | None = None
+) -> bool:
+    options = {"metadata": metadata} if metadata else {}
     for attempt in range(1, STORAGE_ATTEMPTS):
         try:
-            stored = storage.put_json_if_absent(key, body)
+            return storage.put_json_if_absent(key, body, **options)
         except StorageUnavailable:
             sleep(0.25 * attempt)
-        else:
-            break
-    else:
-        stored = storage.put_json_if_absent(key, body)
-    return result if stored else read(key)
+    return storage.put_json_if_absent(key, body, **options)
+
+
+@dataclass(frozen=True)
+class CacheReceipt:
+    identity: str
+    hit: bool
+    checksum: str
+
+    @classmethod
+    def for_body(cls, identity: str, hit: bool, body: bytes) -> "CacheReceipt":
+        return cls(identity, hit, fingerprint(json.loads(body)))
+
+    @classmethod
+    def from_metadata(cls, metadata: dict[str, str], body: dict) -> "CacheReceipt | None":
+        identity = metadata.get("cache-identity", "")
+        hit = metadata.get("cache-hit")
+        checksum = metadata.get("cache-sha256")
+        if not identity and hit is None and checksum is None:
+            return None  # Legacy job artifact.
+        if (
+            not re.fullmatch(r"[a-f0-9]{64}", identity)
+            or hit not in {"true", "false"}
+            or checksum != fingerprint(body)
+        ):
+            raise InvalidWorkInput("The stored job cache receipt is invalid")
+        return cls(identity, hit == "true", checksum)
+
+    def metadata(self) -> dict[str, str]:
+        return {
+            "cache-identity": self.identity,
+            "cache-hit": "true" if self.hit else "false",
+            "cache-sha256": self.checksum,
+        }
+
+
+def ensure_cached_provider_artifact[Result](
+    cache: ArtifactCache,
+    key: str,
+    validate: Callable[[dict], Result],
+    prepare: Callable[
+        [],
+        tuple[str, Callable[[dict], Result], Callable[[Callable[[], None]], tuple[Result, bytes]]],
+    ],
+    serialize: Callable[[Result], bytes],
+    *,
+    eligible: Callable[[Result], bool] = lambda _: True,
+    experiment: ExperimentBudget | None = None,
+) -> tuple[Result, CacheReceipt | None]:
+    """Keep the artifact and its cache outcome together across command redelivery."""
+    storage = cache.storage
+
+    def read_local(artifact_key: str) -> tuple[Result, CacheReceipt | None]:
+        try:
+            body, metadata = storage.get_json_with_metadata(artifact_key)
+        except InvalidArtifact:
+            raise InvalidWorkInput("The stored job artifact is invalid") from None
+        return validate(body), CacheReceipt.from_metadata(metadata, body)
+
+    try:
+        result, receipt = read_local(key)
+    except ArtifactMissing:
+        identity, validate_cached, produce = prepare()
+        cached = cache.read(identity)
+        if cached is not None:
+            try:
+                result = validate_cached(cached)
+            except InvalidWorkInput:
+                pass
+            else:
+                body = serialize(result)
+                receipt = CacheReceipt.for_body(identity, True, body)
+                if persist_provider_artifact(storage, key, body, receipt.metadata()):
+                    return result, receipt
+                return read_local(key)
+
+        def produce_local(reserve):
+            result, body = produce(reserve)
+            return (result, CacheReceipt.for_body(identity, False, body)), body
+
+        result, receipt = ensure_provider_artifact(
+            storage,
+            key,
+            read_local,
+            produce_local,
+            experiment=experiment,
+            metadata=lambda output: output[1].metadata(),
+        )
+
+    if receipt is not None and not receipt.hit and eligible(result):
+        cache.store(receipt.identity, json.loads(serialize(result)))
+    return result, receipt

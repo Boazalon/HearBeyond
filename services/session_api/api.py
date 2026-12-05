@@ -75,6 +75,8 @@ class JobStatus(BaseModel):
     failure_reason: FailureReason | None
     transcript_available: bool
     result_available: bool
+    transcript_cache_hit: bool | None
+    analysis_cache_hit: bool | None
 
     @classmethod
     def from_job(cls, job: Job) -> "JobStatus":
@@ -82,6 +84,8 @@ class JobStatus(BaseModel):
             **job.model_dump(include=set(cls.model_fields)),
             transcript_available=job.artifacts.transcript is not None,
             result_available=job.artifacts.analysis is not None,
+            transcript_cache_hit=job.cache.transcript_cache_hit if job.cache else None,
+            analysis_cache_hit=job.cache.analysis_cache_hit if job.cache else None,
         )
 
 

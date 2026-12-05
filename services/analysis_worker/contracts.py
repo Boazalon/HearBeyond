@@ -24,6 +24,9 @@ Feeling = Literal[
 MAX_FINDINGS = 400
 MAX_QUESTIONS = 3
 MAX_TOPIC_LENGTH = 80
+CANDIDATE_SCHEMA_VERSION = 1
+RESULT_SCHEMA_VERSION = 2
+VALIDATOR_VERSION = "evidence-v1"
 TopicLabel = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TOPIC_LENGTH)
 ]
