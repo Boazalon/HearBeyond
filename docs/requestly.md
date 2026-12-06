@@ -48,11 +48,14 @@ Keep the base Compose file and mock providers for this rehearsal. Submit two cop
    ```http
    GET /jobs/<morning-job-id>/topics?q=daily%20routine
    GET /jobs/topics?q=%20DAILY%20%20Routine%20&limit=10
+   GET /jobs/topics?q=routine&limit=10
    ```
 
-4. Check `matches` for one session on the first request and both titles on the second. The morning observations should appear as `happy` and then `worried`. Check `analysis_type: mock`, `analyzer_version: mock-v2` and the entry keyed by `t3` in `evidence`. Send that entry's `playback_path` to resolve the fixture's 20-second source moment. Treat the fictional YouTube response as a timestamp check.
+4. Check `matches` for one session on the first request and both titles on the other two. The morning observations should appear as `happy` and then `worried`. Check `analysis_type: mock`, `analyzer_version: mock-v2` and the entry keyed by `t3` in `evidence`. Send that entry's `playback_path` to resolve the fixture's 20-second source moment. Treat the fictional YouTube response as a timestamp check.
 5. Submit the afternoon template as user 2. Send the cross-session request as each user and check only their own job IDs appear. As user 2, send user 1's single-session search and playback path and check both return `404`. Search for `q=nonexistent` and check `matches: []`.
 6. For pagination, send `GET /jobs/topics?q=daily%20routine&limit=1` and pass the returned `next_offset` as the next request's `offset` until it is null. Each page scans one completed session and can be empty when that session has a different topic. At the maximum page size of 20, an empty first page with `next_offset: 20` means the next request should use `limit=20&offset=20`, keeping the same query.
+
+For the completed OpenRouter demo sessions, send `GET /jobs/topics?q=work` as the owner after deploying the updated API. Check for `Work-related frustration` and `Work Stress` with their original evidence. Follow `next_offset` if necessary. The lookup reads existing results.
 
 Use an isolated `therapy-m43-*` project with dedicated loopback ports, `RABBITMQ_NAMESPACE=m43-verification`, and the two mock users to run the integration probe. Its synthetic media fixture verifies private S3 playback using real range requests. [Commands and observed results](evidence/m4.3/checks.md)
 

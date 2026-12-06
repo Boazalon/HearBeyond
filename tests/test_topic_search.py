@@ -142,11 +142,57 @@ def test_topic_search_orders_mentions_and_sessions_and_scopes_every_read(api, mo
     assert single["matches"] == [mock]
     assert request("GET", f"/jobs/{different}/topics", params=params).json()["matches"] == []
     assert request("GET", "/jobs/topics", auth=None, params=params).status_code == 401
-    # Match whole labels only. Rejected observations and other sessions' quotes never appear.
-    for query in ("unsupported", "work", "missing"):
+    # Rejected observations and other sessions' quotes never appear.
+    for query in ("unsupported", "wor", "missing"):
         assert request("GET", "/jobs/topics", params={"q": query}).json()["matches"] == []
     assert other_key in fake.objects
     assert store.get_job(UUID(other), owner_id="user-2").title == "Other owner"
+
+
+def test_topic_search_matches_whole_words_and_keeps_each_labels_evidence(api):
+    request, _, fake = api
+    first, _ = complete(
+        api,
+        "First",
+        version="openrouter-v1",
+        candidates=[
+            {
+                "topic": "Work-related frustration",
+                "feeling": "worried",
+                "supporting_turn_ids": ["later"],
+            },
+        ],
+    )
+    second, _ = complete(
+        api,
+        "Second",
+        version="openrouter-v1",
+        candidates=[
+            {"topic": "Work Stress", "feeling": "worried", "supporting_turn_ids": ["later"]},
+            {"topic": "After work", "feeling": "happy", "supporting_turn_ids": ["first"]},
+            {"topic": "Homework", "feeling": "happy", "supporting_turn_ids": ["first"]},
+            {"topic": "Overworked", "feeling": "happy", "supporting_turn_ids": ["first"]},
+        ],
+    )
+    stored = fake.objects.copy()
+    params = {"q": " wOrK ", "limit": 1}
+    page = request("GET", "/jobs/topics", params=params).json()
+    assert page["next_offset"] == 1
+    assert [
+        (match["job_id"], match["topic"], list(match["evidence"])) for match in page["matches"]
+    ] == [
+        (second, "After work", ["first"]),
+        (second, "Work Stress", ["later"]),
+    ]
+    assert request("GET", f"/jobs/{second}/topics?q=work").json()["matches"] == page["matches"]
+    next_page = request("GET", "/jobs/topics", params={**params, "offset": 1}).json()
+    assert next_page["next_offset"] is None
+    assert [(match["job_id"], match["topic"]) for match in next_page["matches"]] == [
+        (first, "Work-related frustration"),
+    ]
+    for query in ("work.*", "stress work", "after stress"):
+        assert request("GET", "/jobs/topics", params={"q": query}).json()["matches"] == []
+    assert fake.objects == stored
 
 
 def test_topic_search_pages_completed_sessions_and_keeps_empty_pages(api, monkeypatch):
@@ -167,7 +213,7 @@ def test_topic_search_pages_completed_sessions_and_keeps_empty_pages(api, monkey
 
     monkeypatch.setattr(fake, "get_object", track_read)
     assert request("GET", f"/jobs/{pending}/topics?q=work").status_code == 409
-    params = {"q": "work stress", "limit": 20}
+    params = {"q": "work", "limit": 20}
     page = request("GET", "/jobs/topics", params=params).json()
     assert page == {"matches": [], "next_offset": 20, "unavailable_sessions": 0}
     assert reads == unrelated_keys[::-1]

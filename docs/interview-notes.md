@@ -73,7 +73,7 @@
 
 - **Where is ownership applied?** SQLite selects the owner's completed jobs before the API reads any artifacts. Each read verifies its job prefix. Playback uses the same owner check when someone opens a cited turn.
 - **How are candidate and evidence records kept apart?** Search reads accepted topic observations from a completed result, looks up the cited IDs in the same transcript, and verifies that the stored roles identify the speaker as the client. Legacy mock-v1 uses the same citation check, so it can contribute valid mentions without changing its original feeling labels.
-- **Why use exact labels and scan pages?** Shared normalization makes lookup consistent with grouping. Scanning a small page bounds storage work while keeping artifacts as the source of truth. This avoids an index that has to mirror findings and an embedding model that introduces similarity thresholds. One page can be empty even when a later page matches. [Search ADR](adr/003-transcript-and-analysis-identity.md#m43-topic-search)
+- **Why use whole words and scan pages?** Word boundaries let `work` find different stored labels while excluding accidental substrings like `homework`. Scanning a small page bounds storage work while keeping artifacts as the source of truth. One session can contribute several label matches, and an empty page can precede a page with matches. [Search ADR](adr/003-transcript-and-analysis-identity.md#m43-topic-search)
 
 ## M5.1 — Cross-submission cache
 

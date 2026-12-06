@@ -35,7 +35,7 @@ from services.session_api.storage import (
     StorageUnavailable,
 )
 from services.session_api.submission import Accepted, BatchResult, role_artifact, submit
-from services.session_api.topic_search import TopicSearchPage, search_job_topic
+from services.session_api.topic_search import TopicSearchPage, search_topics_in_job
 from services.session_api.turn_evidence import resolve_evidence
 from services.telemetry import current_headers, queue_wait_ms, read_trace, span, trace_link
 
@@ -160,11 +160,11 @@ def list_jobs(
     ]
 
 
-def _topic_query(value: str) -> str:
+def _topic_query(value: str) -> re.Pattern[str]:
     normalized = normalize_topic(value)
     if not normalized:
         raise HTTPException(422, "A topic label is required")
-    return normalized
+    return re.compile(rf"(?<!\w){re.escape(normalized)}(?!\w)")
 
 
 @router.get("/topics")
@@ -182,12 +182,11 @@ def search_topics(
     page = TopicSearchPage(matches=[], next_offset=offset + limit if len(jobs) > limit else None)
     for job in jobs[:limit]:
         try:
-            match = search_job_topic(_storage(request), job, query)
+            matches = search_topics_in_job(_storage(request), job, query)
         except (ArtifactMissing, InvalidArtifact):
             page.unavailable_sessions += 1
             continue
-        if match is not None:
-            page.matches.append(match)
+        page.matches.extend(matches)
     return page
 
 
@@ -262,8 +261,7 @@ def search_job_topics(
     job = request.app.state.jobs.get_job(job_id, owner_id=owner)
     if job.stage != Stage.ANALYSIS or job.status != Status.FINISHED:
         raise HTTPException(409, "Analysis is not finished")
-    match = search_job_topic(_storage(request), job, query)
-    return TopicSearchPage(matches=[] if match is None else [match])
+    return TopicSearchPage(matches=search_topics_in_job(_storage(request), job, query))
 
 
 def _transcript(request: Request, job: Job) -> StoredTranscript:

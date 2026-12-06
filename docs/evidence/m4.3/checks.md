@@ -104,3 +104,33 @@ All checks passed!
 ```
 
 The security review scanned 88 tracked or unignored working-tree paths, 313 locally available Git blobs, and 16 commits. A separate pass checked the 18 changed publication paths for credential formats, private keys, signed links, media and binary files. The flagged matches were fictional data, empty template fields, prose, digest metadata, or test markers. The runtime test checked Docker logs for fixture queries, quotes, passwords, and signing markers without printing the log contents. No real secrets or private artifacts were identified.
+
+## Whole-word search follow-up on 2026-12-06
+
+Local working tree based on `e6cd784`, with uncommitted topic-search and regression changes. The API tests used fictional turns, a temporary SQLite database and in-memory S3. The OpenRouter provenance in the fixtures was synthetic.
+
+Before the implementation change, the focused regression reproduced empty matches for `work` across both the new label cases and the second page of completed sessions. The command exited 1.
+
+```sh
+env -i PATH=/usr/bin:/bin AWS_EC2_METADATA_DISABLED=true .venv/bin/pytest -q --tb=short tests/test_topic_search.py -k 'whole_words or pages_completed'
+```
+
+```text
+2 failed, 9 deselected, 1 warning in 1.90s
+```
+
+The first post-change offline run passed 178 tests with 22 skips. The final run included Homebrew FFmpeg and FFprobe on `PATH`, with AWS configuration and credential files redirected to `/dev/null`. Exit 0.
+
+```sh
+env -i PATH=/opt/homebrew/bin:/usr/bin:/bin HOME=/var/empty AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true .venv/bin/pytest -q --tb=short -m 'not compose'
+```
+
+```text
+196 passed, 4 skipped, 16 deselected, 2 warnings in 8.29s
+```
+
+The four skips require a Docker Compose CLI. The 16 deselections are Compose-marked checks. Both warnings were dependency deprecations. The topic tests covered the two reported labels, `Homework` and `Overworked` exclusion, literal query punctuation, per-label evidence, unmodified fixture artifacts, owner isolation and pagination across an empty page. Ruff and `git diff --check` exited 0.
+
+### Deployed Requestly check
+
+On 2026-12-06, the student reported a successful Requestly run of `GET /jobs/topics?q=work` against the deployed API as the sessions' owner. The response returned both completed sessions from existing OpenRouter results, with their original topic labels, evidence and analysis provenance. `unavailable_sessions` was `0`.

@@ -114,13 +114,13 @@ For a prompt-only change, set `ANALYSIS_PROMPT_ADDENDUM` and recreate just the a
 
 ### Topic search
 
-Enter the whole topic label in `q` with up to 160 characters. Matching uses Unicode case folding and collapses whitespace, so `DAILY   Routine` matches `daily routine`. Each match contains the session title and job ID, the topic, chronological feeling observations, analysis provenance, and a map from cited turn IDs to stored evidence. Use an evidence item's relative `playback_path` with the same owner credentials to resolve the quote.
+Enter a whole word, phrase, or topic label in `q` with up to 160 characters. Matching uses Unicode case folding and collapses whitespace. For example, `work` matches `Work-related frustration` and `Work Stress`. It skips `homework` and `workload`. Each matching label has its own result with the session title and job ID, chronological feeling observations, analysis provenance, and a map from cited turn IDs to stored evidence. Use an evidence item's relative `playback_path` with the same owner credentials to resolve the quote.
 
-Across sessions, `limit` sets the number of completed sessions to scan per request (default 10, maximum 20) and `offset` starts at 0. Sessions are ordered by creation time, newest first, with job ID as the tie-breaker. Use `next_offset` until it is null, including after an empty page. The order is deterministic for a stable library. Refresh from offset 0 if jobs finish between pages. A page reports the count of missing or unusable artifacts it encountered in `unavailable_sessions`. A storage outage returns `503`.
+Across sessions, `limit` sets the number of completed sessions to scan per request (default 10, maximum 20) and `offset` starts at 0. A session can contribute multiple matches. Sessions are ordered by creation time, newest first, with job ID as the tie-breaker. Use `next_offset` until it is null, including after an empty page. The order is deterministic for a stable library. Refresh from offset 0 if jobs finish between pages. A page reports the count of missing or unusable artifacts it encountered in `unavailable_sessions`. A storage outage returns `503`.
 
 A single-session request returns `404` for a missing or foreign job, `409` before successful analysis, and `503` when required artifacts are missing or unusable. A completed session without a supported match returns an empty `matches` array. Legacy mock-v1 topics are searchable after client-turn validation and retain their original feeling labels. The supplied mock vocabulary and model-generated labels determine which terms can match. [Requestly examples](docs/requestly.md#search-validated-topics) · [Search decision](docs/adr/003-transcript-and-analysis-identity.md#m43-topic-search)
 
-Use the label shown in the analysis result. Prefixes, synonyms, and different word forms require their own stored labels. For example, `daily routine`, `routine`, and `daily routines` are distinct queries.
+Phrases match contiguous text with whole-word boundaries. Search uses literal punctuation and does not expand synonyms or word forms.
 
 ### Session Prep
 
