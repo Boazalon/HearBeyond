@@ -1,3 +1,7 @@
+import json
+from hashlib import sha256
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -135,6 +139,46 @@ def test_reports_insufficient_evidence_and_caps_only_valid_questions():
         (4, "question_limit_reached"),
         (5, "malformed_item"),
     ]
+
+
+def test_findings_with_the_same_earliest_turn_keep_candidate_order():
+    result = validate_analysis(
+        {
+            "schema_version": 1,
+            "findings": [
+                {"topic": "Team routine", "feeling": "calm", "supporting_turn_ids": ["t4"]},
+                {
+                    "topic": " TEAM  routine ",
+                    "feeling": "worried",
+                    "supporting_turn_ids": ["t4", "t2", "t2"],
+                },
+                {"topic": "Meetings", "feeling": "unclear", "supporting_turn_ids": ["t2"]},
+                {"topic": "team routine", "feeling": "relieved", "supporting_turn_ids": ["t2"]},
+            ],
+            "follow_up_questions": [],
+        },
+        TRANSCRIPT,
+        ROLES,
+    )
+    assert [topic.topic for topic in result.topics] == ["TEAM routine", "Meetings"]
+    assert [(item.feeling, item.supporting_turn_ids) for item in result.topics[0].observations] == [
+        ("worried", ["t2", "t4"]),
+        ("relieved", ["t2"]),
+        ("calm", ["t4"]),
+    ]
+
+
+def test_profile_fixture_matches_baseline_serialized_result():
+    fixture = json.loads((Path(__file__).with_name("fixtures") / "m62_analysis.json").read_bytes())
+    result = validate_analysis(
+        fixture["candidate"],
+        Transcript.model_validate(fixture["transcript"]),
+        SpeakerRoles.model_validate(fixture["roles"]),
+    )
+    assert (
+        sha256(result.model_dump_json().encode()).hexdigest()
+        == "0888b994ddd945d834435ae33e1803c1a32b0ae1c402e523429c38c4e4eb3cfb"
+    )
 
 
 @pytest.mark.parametrize("version", [True, 1.0, 99])

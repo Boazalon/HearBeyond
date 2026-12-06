@@ -97,3 +97,9 @@
 - **What can telemetry see if a provider fails?** Traces can show the service, job UUID, fixed provider label, timings and error status. No exception message or body is captured. Bounded export keeps the job's storage, outbox and broker progress independent of telemetry delivery.
 - **How can worker and API versions overlap safely?** The terminal event uses the existing version-1 JSON envelope. Timing travels in an optional AMQP header. An earlier API can still apply the event, and a newer API can show an unavailable duration for an older worker delivery.
 - **Why does the broker's readiness probe use the same UID as RabbitMQ?** The CLI can initialize the Erlang cookie during startup. A root probe can create a file the broker cannot read. Check the listener as the broker user to avoid the ownership conflict. [Startup evidence](evidence/m6.1/checks.md#release-review)
+
+## M6.2 — Python profiling
+
+- **What did the profile reveal?** The validator already uses dictionaries for turn order and speaker checks. Sorting each finding's supporting turns for display gives the same earliest turn as the extra `min` scan. Stable sorting preserves candidate order at ties, including which label spelling displays.
+- **Why report both self and cumulative time?** Preparing the ordered finding list raised the validator's self time. Removing nested `min` and generator calls reduced its cumulative time. The measured gain describes the same synthetic workload under cProfile.
+- **How did we check equivalence?** Use the same saved JSON, archive the original commit, and compare the complete serialized result byte for byte. The regression digest covers the entire ordered result. A focused test checks ties, duplicates, and label selection. [Profile and reproduction](evidence/m6.2/checks.md)

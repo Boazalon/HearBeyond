@@ -154,3 +154,7 @@ The live suite checks service health, access, FFmpeg isolation, and broker confi
 The opt-in [M3.2 recovery tests](docs/requestly.md#run-the-isolated-recovery-tests) stop services and perform a normal Compose teardown and startup. Run them from a dedicated `therapy-m32-*` project with its own volumes and loopback ports.
 
 Run the fictional mixed-response citation demonstration locally with `uv run --locked pytest -q -s tests/test_evidence_validation.py::test_citation_demo`. The test calls the validator used by the running worker. [Citation output and Compose evidence](docs/evidence/m4.1/checks.md)
+
+## Profiling evidence validation
+
+The M6.2 experiment uses `cProfile` to compare the production citation validator on the same saved fictional input at the original Git revision and with ordered citations reused. It checks the full serialized output byte for byte, with seven 500-call rounds per revision and an alternating rerun. [Reproduction commands and measurements](docs/evidence/m6.2/checks.md)

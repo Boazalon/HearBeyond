@@ -91,15 +91,19 @@ def validate_analysis(
     def ordered_ids(ids: list[str]) -> list[str]:
         return sorted(set(ids), key=order.__getitem__)
 
+    # Accepted findings have client evidence. Reuse the order already needed for the output.
+    ordered_findings = [
+        (finding, ordered_ids(finding.supporting_turn_ids)) for _, finding in findings
+    ]
+    ordered_findings.sort(key=lambda item: order[item[1][0]])
     grouped: dict[str, tuple[str, list[Observation]]] = {}
-    findings.sort(key=lambda item: min(order[turn_id] for turn_id in item[1].supporting_turn_ids))
-    for _, finding in findings:
+    for finding, ids in ordered_findings:
         topic = " ".join(finding.topic.split())
         _, observations = grouped.setdefault(normalize_topic(topic), (topic, []))
         observations.append(
             Observation(
                 feeling=finding.feeling,
-                supporting_turn_ids=ordered_ids(finding.supporting_turn_ids),
+                supporting_turn_ids=ids,
             )
         )
 
